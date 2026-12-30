@@ -30,12 +30,11 @@ public struct Conflict: Sendable, Equatable {
             case .block(let h, let b, let t):
                 guard n < c.count, let x = c[n] else { return nil }
                 n += 1
-                func join(_ a: Data, _ b: Data) -> Data { a.isEmpty || b.isEmpty || a.last == 10 ? a + b : a + (h.contains(13) ? [13, 10] : [10]) + b }
                 switch x {
                 case .here: out.append(h)
                 case .there: out.append(t)
-                case .hereThere: out.append(join(h, t))
-                case .thereHere: out.append(join(t, h))
+                case .hereThere: out.append(Conflict.join(h, t))
+                case .thereHere: out.append(Conflict.join(t, h))
                 case .base: guard let b else { return nil }; out.append(b)
                 case .typed(let s):
                     // Typed text gets the line end of its surroundings
@@ -48,6 +47,8 @@ public struct Conflict: Sendable, Equatable {
         }
         return out
     }
+    /// One after the other. If the first has no line end, it gets one of the same kind.
+    public static func join(_ a: Data, _ b: Data) -> Data { a.isEmpty || b.isEmpty || a.last == 10 ? a + b : a + (a.contains(13) || b.contains(13) ? [13, 10] : [10]) + b }
     /// The places (line numbers from 1) where a file still has marks of a conflict.
     public static func marks(_ d: Data) -> [Int] {
         var out: [Int] = []
