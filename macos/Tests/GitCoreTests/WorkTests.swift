@@ -1,0 +1,377 @@
+import Foundation
+import Testing
+@testable import GitCore
+
+@Suite struct WorkTests {
+    /// Two branches that went apart: `main` and `side`, both changed `f`; each has a file of its own.
+    static func apart(_ b: Bench, clash: Bool, _ name: String = "r") throws -> Box {
+        let r = try b.make(name), t = (1...20).map { "line \($0)\n" }.joined()
+        try r.commit("start", ["f": t, "both": "x\n"])
+        try r.git("switch", "-q", "-c", "side"); try r.commit("side 1", ["f": t.replacingOccurrences(of: "line 3\n", with: "side 3\n"), "s": "s\n"]); try r.commit("side 2", ["s": "s2\n"])
+        try r.git("switch", "-q", "main"); try r.commit("main 1", ["f": t.replacingOccurrences(of: clash ? "line 3\n" : "line 15\n", with: "main\n"), "m": "m\n"])
+        return r
+    }
+    @Test func trustIsAskedAgain() throws {
+        let b = try Bench(), r = try b.make()
+        try r.commit("one", ["f": "1"])
+        #expect(try Programs(r.repo).items.isEmpty)
+        let w = try r.worker
+        try r.hook("pre-commit", "touch ../RAN")
+        try r.write("f", "2")
+        trouble(.untrusted) { try w.putIn([r.entry("f")]) }
+        trouble(.untrusted) { _ = try w.throwAway([r.entry("f")]) }
+        trouble(.untrusted) { _ = try w.newBranch("x", at: r.head) }
+        #expect(r.read("f") == "2" && !FileManager.default.fileExists(atPath: b.base + "/RAN"))
+        try r.worker.putIn([r.entry("f")]); _ = try r.worker.commit("two", r.state)
+        #expect(FileManager.default.fileExists(atPath: b.base + "/RAN"))
+        // Hooks in a folder of the repository
+        let f1 = try Programs(r.repo).fingerprint
+        try r.git("config", "core.hooksPath", "tools"); try r.write("tools/pre-push", "x"); chmod(r.path + "/tools/pre-push", 0o755)
+        let f2 = try Programs(r.repo).fingerprint
+        try r.write("tools/pre-push", "y"); chmod(r.path + "/tools/pre-push", 0o755)
+        let f3 = try Programs(r.repo).fingerprint
+        #expect(Set([f1, f2, f3]).count == 3)
+    }
+    @Test func commitsOnlyWhatWasShown() throws {
+        let b = try Bench(), r = try b.make()
+        try r.commit("one", ["a": "1\n", "b": "1\n"])
+        try r.write("a", "2\n"); try r.write("b", "2\n")
+        try r.worker.putIn([r.entry("a")])
+        let seen = try r.state, h = try r.head
+        try r.git("add", "b")
+        trouble(.changed) { _ = try r.worker.commit("two", seen) }
+        try r.git("reset", "-q", "b"); try r.write("a", "3\n"); try r.git("add", "a")
+        trouble(.changed) { _ = try r.worker.commit("two", seen) }
+        try r.write("a", "2\n"); try r.git("add", "a"); try r.git("switch", "-q", "-c", "elsewhere")
+        trouble(.changed) { _ = try r.worker.commit("two", seen) }
+        try r.git("switch", "-q", "main")
+        #expect(try r.head == h)
+        trouble { _ = try r.worker.commit("  \n", r.state) }
+        _ = try r.worker.commit("two", seen)
+        #expect(try r.git("show", "--format=%s", "--name-only") == "two\n\na\n")
+        // Correcting it, and back
+        let two = try r.head
+        try r.worker.putIn([r.entry("b")])
+        _ = try r.worker.commit("two, better", r.state, amend: true)
+        #expect(try r.git("log", "--format=%s") == "two, better\none\n")
+        let p = try #require(try r.points.first)
+        #expect(p.stage == .done && p.before == two)
+        _ = try r.worker.bringBack(p, r.state)
+        #expect(try r.head == two && r.state.staged.map(\.path) == ["b"] && r.read("b") == "2\n")
+    }
+    @Test func hooksThatRefuse() throws {
+        let b = try Bench(), r = try b.make()
+        try r.commit("one", ["a": "1\n"]); try r.write("a", "2\n")
+        try r.hook("pre-commit", "echo 'not today' >&2; exit 1")
+        try r.worker.putIn([r.entry("a")])
+        let was = try r.print
+        do { _ = try r.worker.commit("two", r.state); Issue.record("refused") } catch let t as Trouble { #expect(t.details.contains("not today")) }
+        do { _ = try r.worker.commit("two", r.state, amend: true); Issue.record("refused") } catch {}
+        #expect(try r.print == was && r.points.isEmpty)
+        // One that leaves a program behind does not hang the app
+        try r.hook("pre-commit", "sleep 30 &\nexit 0")
+        let t = Date.now
+        _ = try r.worker.commit("two", r.state)
+        #expect(Date.now.timeIntervalSince(t) < 20)
+        // One that hangs can be stopped
+        try r.hook("pre-commit", "sleep 60"); try r.write("a", "3\n"); try r.worker.putIn([r.entry("a")])
+        var w = try r.worker
+        let s = Stop(), h = try r.head
+        w.stop = s
+        DispatchQueue.global().asyncAfter(deadline: .now() + 1) { s.now() }
+        let seen = try r.state
+        trouble(.stopped) { _ = try w.commit("three", seen) }
+        #expect(try r.head == h && !r.has(".git/index.lock"))
+    }
+    @Test func namelessCommitsAreNotMade() throws {
+        let b = try Bench("[init]\n\tdefaultBranch = main\n"), r = try b.make()
+        try r.write("a", "1"); try r.worker.putIn([r.entry("a")])
+        trouble(.noName) { _ = try r.worker.commit("one", r.state) }
+        try r.worker.setName("Ada", "ada@example.invalid", everywhere: false)
+        _ = try r.worker.commit("one", r.state)
+        #expect(try r.git("log", "--format=%an %ae") == "Ada ada@example.invalid\n")
+        #expect(try String(contentsOfFile: b.base + "/home/.gitconfig", encoding: .utf8).contains("Ada") == false)
+    }
+    @Test func signing() throws {
+        let b = try Bench(), r = try b.make()
+        try r.git("config", "commit.gpgSign", "true"); try r.git("config", "gpg.program", "/usr/bin/false")
+        try r.write("a", "1"); try r.worker.putIn([r.entry("a")])
+        do { _ = try r.worker.commit("one", r.state); Issue.record("refused") } catch let t as Trouble { #expect(t.text.contains("signed")) }
+        #expect(try r.state.head == nil)
+    }
+    @Test func versionsOnlyInTheIndex() throws {
+        let b = try Bench(), r = try b.make()
+        try r.commit("one", ["a": "1\n"])
+        try r.write("a", "staged\n"); try r.worker.putIn([r.entry("a")]); try r.write("a", "later\n")
+        try r.worker.takeOut([r.entry("a")])
+        #expect(try r.state.staged.isEmpty)
+        let p = try #require(try r.points.first)
+        try r.git("gc", "-q", "--prune=now")
+        _ = try r.worker.bringBack(p, r.state)
+        #expect(try r.git("show", ":a") == "staged\n" && r.read("a") == "later\n")
+        try r.worker.putIn([r.entry("a")])
+        #expect(try r.points.count == 3)
+        // Forgetting really removes
+        try r.worker.forget(r.points)
+        #expect(try r.points.isEmpty && r.git("for-each-ref", "refs/novrin").isEmpty)
+    }
+    @Test func throwingAwayAndBack() throws {
+        let b = try Bench(), r = try b.make()
+        try r.commit("one", ["a": "1\n", "d/b": "1\n", "gone": "1\n", "x": "1\n"])
+        try r.write("a", "2\n"); try r.write("d/b", "2\n"); try r.remove("gone"); try r.write("new\n1", "n"); try r.write("deep/er/n", "n"); chmod(r.path + "/x", 0o755)
+        try r.write("a", "staged\n"); try r.worker.putIn([r.entry("a")]); try r.write("a", "2\n")
+        let was = try r.print
+        _ = try r.worker.throwAway(r.state.unstaged)
+        #expect(try r.state.unstaged.isEmpty && r.read("a") == "staged\n" && r.read("gone") == "1\n" && !r.has("new\n1") && r.read("d/b") == "1\n")
+        let p = try #require(try r.points.first)
+        #expect(p.kept.count == 6)
+        // Something new at the same place is kept too
+        try r.write("d/b", "newer\n")
+        _ = try r.worker.bringBack(p, r.state)
+        #expect(try r.print == was)
+        _ = try r.worker.bringBack(#require(try r.points.first), r.state)
+        #expect(r.read("d/b") == "newer\n" && r.read("gone") == "1\n" && !r.has("new\n1"))
+        // Changed after the page was read
+        try r.write("a", "z\n"); let e = try r.entry("a"); try r.git("add", "a"); try r.write("a", "y\n")
+        trouble(.changed) { _ = try r.worker.throwAway([e]) }
+        #expect(r.read("a") == "y\n")
+        // Lines
+        try r.git("commit", "-qam", "x"); try r.write("a", "0\ny\nlast\n")
+        let q = try r.repo.patch(.unstaged("a")), n = try #require(q.lines.firstIndex { $0.kind == .new })
+        chmod(r.path + "/a", 0o600)
+        _ = try r.worker.throwAway(q, [n], of: r.entry("a"))
+        #expect(r.read("a")?.split(separator: "\n").count == q.lines.count - 1 && Disk.facts(Name(r.path + "/a"))!.st_mode & 0o777 == 0o600)
+        _ = try r.worker.bringBack(#require(try r.points.first), r.state)
+        #expect(r.read("a") == "0\ny\nlast\n")
+    }
+    @Test func placesOutsideAreNeverWritten() throws {
+        let b = try Bench(), r = try b.make(), out = b.base + "/outside"
+        try FileManager.default.createDirectory(atPath: out, withIntermediateDirectories: true)
+        try Data("mine".utf8).write(to: URL(fileURLWithPath: out + "/f"))
+        try r.commit("one", ["d/f": "1\n"])
+        try r.remove("d"); symlink(out, r.path + "/d")
+        // d/f is gone, and d is a link to somewhere else
+        let e = try #require(try r.state.entries.first { $0.path == "d/f" })
+        trouble { _ = try r.worker.throwAway([e]) }
+        #expect(try String(contentsOfFile: out + "/f", encoding: .utf8) == "mine")
+        #expect((try? FileManager.default.destinationOfSymbolicLink(atPath: r.path + "/d")) == out)
+        for bad in ["../f", "/f", "a/../../f", ".git/config", "d/f", "", "a//b", ".GIT/x"] { trouble { _ = try Disk.place(r.path, Name(bad), make: true) } }
+        // A safety point made by a stranger
+        var p = WayBack(try r.repo).new("evil", "x")
+        p.kept = [.init(path: "../outside/f", number: 0, isThere: true)]
+        try WayBack(try r.repo).save(p)
+        try Data("evil".utf8).write(to: URL(fileURLWithPath: r.path + "/.git/novrin-way-back/\(p.id)/f/0"))
+        trouble { _ = try r.worker.bringBack(p, r.state) }
+        #expect(try String(contentsOfFile: out + "/f", encoding: .utf8) == "mine")
+    }
+    @Test func ignoredFilesAreNotOverwritten() throws {
+        let b = try Bench(), r = try b.make()
+        try r.commit("one", [".gitignore": "secret\nbuild/\n"])
+        try r.git("switch", "-q", "-c", "side"); try r.write("secret", "theirs"); try r.write("build", "a file\n"); try r.git("add", "-f", "."); try r.git("commit", "-qm", "adds them")
+        try r.git("switch", "-q", "main"); try r.write("secret", "mine")
+        let side = try r.branch("side"), c = Commit(id: side.commit, parents: [try r.head], person: "", mail: "", date: .now, title: "adds")
+        for go in [{ _ = try r.worker.go(.branch(side), r.state) }, { _ = try r.worker.merge(side, r.state) }, { _ = try r.worker.rebase(onto: side, r.state) }, { _ = try r.worker.takeOver(c, r.state) }] as [() throws -> Void] { trouble(.inTheWay, go) }
+        #expect(r.read("secret") == "mine")
+        try r.remove("secret"); try r.write("build/out/x", "mine")
+        trouble(.inTheWay) { _ = try r.worker.go(.branch(side), r.state) }
+        #expect(r.read("build/out/x") == "mine")
+        try r.remove("build")
+        _ = try r.worker.go(.branch(side), r.state)
+        #expect(r.read("secret") == "theirs")
+        // Capital letters only: that is the same file
+        try r.git("mv", "-f", "secret", "Secret"); try r.git("commit", "-qm", "caps")
+        _ = try r.worker.go(.commit(side.commit), r.state)
+    }
+    @Test func switching() throws {
+        let b = try Bench(), r = try Self.apart(b, clash: true)
+        try r.write("f", "unsaved\n"); try r.write("m", "m2\n"); try r.worker.putIn([r.entry("m")])
+        let was = try r.print
+        trouble { _ = try r.worker.go(.branch(r.branch("side")), r.state) }
+        #expect(try r.print == was && r.points.isEmpty)
+        try r.git("checkout", "-q", "f")
+        // Unsaved work that is not in the way comes along
+        try r.write("both", "unsaved\n")
+        _ = try r.worker.putAside("mine", r.state)
+        #expect(try r.state.entries.isEmpty)
+        try r.write("both", "unsaved\n")
+        _ = try r.worker.go(.new("topic", at: r.head), r.state)
+        _ = try r.worker.go(.branch(r.branch("side")), r.state)
+        #expect(try r.read("both") == "unsaved\n" && r.state.branch == "side" && r.points.isEmpty)
+        try r.git("checkout", "-q", "both")
+        // Commits on no branch are kept when leaving
+        _ = try r.worker.go(.commit(r.head), r.state)
+        let loose = try r.commit("loose", ["l": "l"])
+        #expect(try r.worker.go(.branch(r.branch("main")), r.state).text.contains("Way Back"))
+        #expect(try r.points.first?.commit == loose && r.points.first?.promise == nil)
+        try r.git("reflog", "expire", "--expire=now", "--all"); try r.git("gc", "-q", "--prune=now")
+        _ = try r.worker.newBranch("saved", at: loose)
+        trouble { _ = try r.worker.newBranch("saved", at: loose) }
+        trouble { _ = try r.worker.newBranch("a b", at: loose) }
+        trouble { _ = try r.worker.newBranch("-x", at: loose) }
+        // Deleting names what only it has
+        #expect(try r.repo.onlyIn("refs/heads/side").isEmpty)
+        #expect(try r.repo.onlyIn("refs/heads/saved").map(\.title) == ["loose"])
+        let side = try r.branch("saved")
+        _ = try r.worker.delete(side)
+        try r.git("reflog", "expire", "--expire=now", "--all"); try r.git("gc", "-q", "--prune=now")
+        _ = try r.worker.bringBack(#require(try r.points.first), r.state)
+        #expect(try r.branch("saved").commit == loose)
+        _ = try r.worker.rename(r.branch("side"), "Side")
+        #expect(try r.repo.refs().here.contains { $0.name == "Side" })
+        trouble { _ = try r.worker.rename(r.branch("saved"), "main") }
+        trouble { _ = try r.worker.delete(r.branch("main")) }
+        #expect(try r.git("branch").contains("* main"))
+        _ = try r.worker.newTag("v1", at: r.head, message: "the first\none"); _ = try r.worker.newTag("light", at: r.head, message: "")
+        let t = try r.branch("v1")
+        #expect(t.object != t.commit)
+        _ = try r.worker.delete(t); _ = try r.worker.bringBack(#require(try r.points.first), r.state)
+        #expect(try r.branch("v1").object == t.object)
+        #expect(try r.isWhole)
+    }
+    @Test func mergeAndBack() throws {
+        let b = try Bench(), r = try Self.apart(b, clash: false), was = try r.print
+        try r.write("f", "dirty"); trouble(.needsClean) { _ = try r.worker.merge(r.branch("side"), r.state) }; try r.git("checkout", "-q", "f")
+        _ = try r.worker.merge(r.branch("side"), r.state)
+        #expect(r.has("s") && r.read("f")!.contains("side 3") && r.read("f")!.contains("main"))
+        _ = try r.worker.bringBack(#require(try r.points.first), r.state)
+        #expect(try r.print == was)
+        // And that can be undone as well
+        _ = try r.worker.bringBack(#require(try r.points.first), r.state)
+        #expect(r.has("s"))
+        #expect(try r.worker.merge(r.branch("side"), r.state).text.contains("nothing to do"))
+        // With newer commits only a branch can be made
+        let p = try #require(try r.points.last)
+        try r.commit("newer", ["n": "n"])
+        trouble { _ = try r.worker.bringBack(p, r.state) }
+        // Two histories with nothing in common
+        try r.git("switch", "-q", "--orphan", "alone"); try r.commit("alone", ["z": "z"])
+        trouble { _ = try r.worker.merge(r.branch("main"), r.state) }
+    }
+    @Test(arguments: ["merge", "rebase", "pick", "revert", "aside"]) func breakingOffIsExact(_ what: String) throws {
+        let b = try Bench(), r = try Self.apart(b, clash: true)
+        try r.write("untracked", "u")
+        if what == "aside" { try r.git("stash", "list"); try r.write("f", "aside\n"); try r.write("brought", "new\n"); _ = try r.worker.putAside("x", r.state); try r.commit("other", ["f": "other\n"]) }
+        let was = try r.print, stashes = try r.git("stash", "list")
+        let side = try r.branch("side")
+        let o: Outcome = switch what {
+        case "merge": try r.worker.merge(side, r.state)
+        case "rebase": try r.worker.rebase(onto: side, r.state)
+        case "pick": try r.worker.takeOver(r.repo.detail(r.git("rev-parse", "side~1").trimmingCharacters(in: .newlines)).commit, r.state)
+        case "revert": try { let one = try r.commit("change", ["f": "a\n"]); try r.commit("again", ["f": "b\n"]); return try r.worker.undo(r.repo.detail(one).commit, r.state) }()
+        default: try r.worker.bringBack(#require(try r.repo.refs().aside.first), r.state)
+        }
+        guard case .conflicts = o else { Issue.record("\(what): \(o)"); return }
+        let s = try r.state
+        #expect(s.clashes.map(\.path) == ["f"] && s.operation != nil, "\(what)")
+        #expect(s.operation?.kind == [.merge, .rebase, .pick, .revert, .putBack][["merge", "rebase", "pick", "revert", "aside"].firstIndex(of: what)!])
+        if what == "aside" { #expect(r.read("brought") == "new\n") }
+        trouble { _ = try r.worker.go(.branch(side), s) }
+        try r.write("f", "half solved\n")
+        let before = what == "revert" ? nil : was
+        _ = try r.worker.breakOff(r.state)
+        if let before { #expect(try r.print == before, "\(what)") }
+        #expect(try r.state.operation == nil && r.state.isClean && r.git("stash", "list") == stashes)
+        // The half solved file is still there
+        let p = try #require(try r.points.first)
+        #expect(p.title.hasPrefix("Broke off"))
+        _ = try r.worker.bringBack(p, r.state)
+        #expect(r.read("f") == "half solved\n")
+    }
+    @Test func rebase() throws {
+        let b = try Bench(), r = try Self.apart(b, clash: false), was = try r.print
+        try r.commit("main 2", ["m": "m2\n"])
+        let h = try r.head, seen = try r.state
+        #expect(try r.worker.moves(onto: r.branch("side")).mine.count == 2)
+        // Settings that would do more than was asked
+        try r.git("branch", "stacked", "main~1"); let stacked = try r.branch("stacked").commit
+        try r.git("config", "rebase.updateRefs", "true"); try r.git("config", "rebase.autoStash", "true")
+        _ = try r.worker.rebase(onto: r.branch("side"), seen)
+        #expect(try r.git("log", "--format=%s") == "main 2\nmain 1\nside 2\nside 1\nstart\n")
+        #expect(try r.branch("stacked").commit == stacked)
+        _ = try r.worker.bringBack(#require(try r.points.first), r.state)
+        #expect(try r.head == h)
+        try r.git("merge", "-q", "--no-edit", "side")
+        try r.git("switch", "-q", "side"); try r.commit("side 3", ["s": "3"]); try r.git("switch", "-q", "main")
+        trouble { _ = try r.worker.rebase(onto: r.branch("side"), r.state) }
+        _ = was
+    }
+    @Test func rebaseThroughConflicts() throws {
+        let b = try Bench(), r = try Self.apart(b, clash: true)
+        try r.commit("main 2", ["f": r.read("f")!.replacingOccurrences(of: "main\n", with: "main two\n")])
+        let h = try r.head
+        guard case .conflicts = try r.worker.rebase(onto: r.branch("side"), r.state) else { Issue.record("conflict"); return }
+        var o = try #require(try r.state.operation)
+        #expect(o.here.contains("side") && o.there.contains("your") && o.steps == 2 && o.message == "main")
+        trouble { _ = try r.worker.goOn(r.state) }
+        let c = try r.repo.conflict(#require(try r.state.clashes.first))
+        #expect(c.blocks == 1 && !c.isTouched)
+        try r.worker.write(#require(c.result([.there])), for: c)
+        _ = try r.worker.solve("f")
+        _ = try r.worker.goOn(r.state)
+        o = try r.state.operation ?? o
+        if try r.state.operation != nil {
+            let c = try r.repo.conflict(#require(try r.state.clashes.first))
+            try r.worker.write(#require(c.result([.there])), for: c); _ = try r.worker.solve("f"); _ = try r.worker.goOn(r.state)
+        }
+        #expect(try r.state.operation == nil && r.git("log", "--format=%s", "-3") == "main 2\nmain 1\nside 2\n")
+        let p = try #require(try r.points.first { $0.movesBranch })
+        #expect(p.stage == .done && p.before == h)
+        _ = try r.worker.bringBack(p, r.state)
+        #expect(try r.head == h && r.state.isClean)
+    }
+    @Test func pickAndRevert() throws {
+        let b = try Bench(), r = try Self.apart(b, clash: false)
+        let c = try r.repo.detail(r.git("rev-parse", "side~1").trimmingCharacters(in: .newlines)).commit
+        _ = try r.worker.takeOver(c, r.state)
+        #expect(r.read("s") == "s\n")
+        #expect(try r.worker.takeOver(c, r.state).text.contains("nothing to do"))
+        #expect(try r.state.operation == nil)
+        _ = try r.worker.undo(r.repo.detail(r.head).commit, r.state)
+        #expect(!r.has("s"))
+        #expect(try r.git("log", "-1", "--format=%s").hasPrefix("Revert"))
+        // The very first commit
+        let e = try b.make("e"), first = try e.commit("first", ["a": "1"])
+        _ = try e.worker.undo(e.repo.detail(first).commit, e.state)
+        #expect(!e.has("a"))
+    }
+    @Test func aside() throws {
+        let b = try Bench(), r = try b.make()
+        try r.write("a", "1"); trouble { _ = try r.worker.putAside("x", r.state) }
+        try r.commit("one", ["a": "1\n", "b": "1\n"])
+        try r.write("a", "2\n"); try r.worker.putIn([r.entry("a")]); try r.write("b", "2\n"); try r.write("n", "new\n")
+        let was = try r.print
+        _ = try r.worker.putAside("my work", r.state)
+        #expect(try r.state.entries == [])
+        #expect(try r.repo.refs().aside.map(\.title) == ["On main: my work"])
+        // A new file with the same name
+        try r.write("n", "other\n")
+        trouble(.inTheWay) { _ = try r.worker.bringBack(#require(try r.repo.refs().aside.first), r.state) }
+        #expect(try r.read("n") == "other\n" && r.state.entries.count == 1)
+        try r.remove("n")
+        _ = try r.worker.bringBack(#require(try r.repo.refs().aside.first), r.state)
+        #expect(try r.print == was && r.repo.refs().aside.isEmpty)
+        // Two of them, the older one deleted and brought back
+        _ = try r.worker.putAside("first", r.state); try r.write("a", "9\n"); _ = try r.worker.putAside("second", r.state)
+        let old = try #require(try r.repo.refs().aside.last)
+        _ = try r.worker.delete(old)
+        #expect(try r.repo.refs().aside.map(\.title).joined().contains("second") && r.repo.refs().aside.count == 1)
+        try r.git("gc", "-q", "--prune=now")
+        _ = try r.worker.bringBack(#require(try r.points.first), r.state)
+        #expect(try r.repo.refs().aside.count == 2)
+    }
+    @Test func filesOfLFSWithoutTheProgram() throws {
+        let b = try Bench(), r = try b.make()
+        try r.commit("one", [".gitattributes": "*.psd filter=lfs diff=lfs merge=lfs -text\n"])
+        try r.write("big.psd", "x")
+        trouble { try r.worker.putIn([r.entry("big.psd")]) }
+        #expect(try r.state.staged.isEmpty)
+        try r.git("config", "filter.up.clean", "tr a-z A-Z"); try r.git("config", "filter.up.smudge", "tr A-Z a-z"); try r.write(".gitattributes", "*.up filter=up\n"); try r.write("x.up", "abc")
+        try r.worker.putIn([r.entry("x.up"), r.entry(".gitattributes")])
+        #expect(try r.git("show", ":x.up") == "ABC")
+        #expect(try r.repo.patch(.staged("x.up", from: nil)).whole == .filter)
+        _ = try r.worker.commit("up", r.state)
+        // Trusted: clean. Not trusted: said so
+        #expect(try r.state.entries.filter { $0.path == "x.up" }.isEmpty)
+        #expect(try r.repo.state().filtersAreOff)
+    }
+}
