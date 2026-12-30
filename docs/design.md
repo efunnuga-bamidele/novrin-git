@@ -208,6 +208,23 @@ Colours: removed orange with `−`, added blue with `+`, as in Novrin Compare; m
 
 `NOVRIN_DATA`, `NOVRIN_DEMO=1`, `NOVRIN_SNAPSHOT` and `NOVRIN_SELFTEST` in debug builds. Tests and demo use a home folder of their own, no settings of the user, and refuse to write when a repository is not inside their own temporary folder.
 
+## Measured
+
+An invented repository with 100,000 commits and 50,000 files, on a Mac with Apple silicon that was busy with other work, December 2026 (`NOVRIN_MEASURE=1`):
+
+| What | Seconds |
+|---|---|
+| Open it; its state | 0.06; 0.17 |
+| First commits on the page; the whole history; laying out the graph | 0.46; 0.63; 0.05 |
+| Search by words; by person; by file | 0.52; 0.70; 3.99 |
+| History of one file with over 500 commits; who wrote which line | 1.21; 0.02 |
+| State with 20,000 changed files | 0.49 |
+| Put 20,000 files in; take them out | 1.40; 0.52 |
+| Throw 20,000 files away, with a copy kept; bring them back | 4.37; 4.71 |
+| A difference of 150,000 lines | 0.56 |
+
+At rest, with a repository open, the app used 0.1 to 0.4 % of one core and read nothing again.
+
 ## Later
 
 Submodules, LFS without the program, making worktrees, interactive rebase, signing pages, pictures side by side, deleting branches on a server, sending all tags, automatic getting, bisect, Windows and Linux.
