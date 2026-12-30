@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- No file types on purpose: the app must not become the one that opens folders or texts. -->
+<plist version="1.0">
+<dict>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>To show the repositories you added on the Desktop. Files change only when you click an action.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>To show the repositories you added in Documents. Files change only when you click an action.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>To show the repositories you added in Downloads. Files change only when you click an action.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>To show the repositories you added on this disk. Files change only when you click an action.</string>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>To show the repositories you added on this server. Files change only when you click an action.</string>
+</dict>
+</plist>

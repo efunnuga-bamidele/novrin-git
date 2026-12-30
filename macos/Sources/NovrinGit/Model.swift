@@ -48,6 +48,7 @@ typealias State = GitCore.State
 
     private let store: JSONStore<Memory>, env: [String: String]
     private var canSave = true
+    private var offered: [String: String] = [:]
     private var generation = 0
     private var wantsAgain = false
     private var lastEnd = Date.distantPast
@@ -214,11 +215,19 @@ typealias State = GitCore.State
             cards[p] = Card(seen: new?.state, trouble: bad)
             version += 1
             if let new { observe(new.repo) }
+            if let new { offerWords(p, new.state.operation) }
             changes.update()
             history.update()
             reads += 1
             if wantsAgain { read() }
         }
+    }
+    /// Git has words ready for the commit that ends a merge. They stand in the field until somebody writes others, and go with the merge.
+    private func offerWords(_ p: String, _ o: GitCore.Operation?) {
+        let new = o.map { $0.kind == .merge || $0.kind == .pick || $0.kind == .revert ? $0.message.split(separator: "\n", omittingEmptySubsequences: false).filter { !$0.hasPrefix("#") }.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines) : "" } ?? ""
+        guard new != offered[p] ?? "" else { return }
+        if (drafts[p] ?? "") == offered[p] ?? "" { drafts[p] = new }
+        offered[p] = new
     }
     private func observe(_ r: Repo) {
         let f = Array(Set([r.folder, r.gitDir, r.commonDir])).sorted()

@@ -135,18 +135,17 @@ struct BranchesPage: View {
             Spacer(minLength: 8)
             if b.kind == .here, let u = b.upstream { Text(verbatim: b.isUpstreamGone ? "“\(u.text)” is gone" : b.ahead == 0 && b.behind == 0 ? "same as “\(u.text)”" : [b.ahead > 0 ? "\(b.ahead) to send" : nil, b.behind > 0 ? "\(b.behind) to take in" : nil].compactMap(\.self).joined(separator: ", ")).font(.system(size: 12)).foregroundStyle(skin.soft).lineLimit(1) }
             if !isHere, !s.repo.isBare { if b.kind == .here { Button { m.go(.branch(b)) } label: { GitLabel("Switch", "switch") }.modifier(PaneButton()).disabled(b.usedIn != nil).accessibilityLabel("Switch to \(b.name.text)") } else if b.kind == .server { Button { m.go(.follow(b)) } label: { GitLabel("Work on It", "switch --track") }.modifier(PaneButton()).accessibilityLabel("Work on \(b.name.text)") } }
-            Menu("More") {
-                Button("Show in the History") { m.history.go(to: b.commit) }
-                Button("Compare with My Files  (git diff)") { m.history.compareWithNow(b.commit, b.name.text) }
-                if let h = s.state.head, !isHere { Button("Compare with Where I Am  (git diff)") { m.history.compare(b.commit, b.name.text, h, s.state.branch?.text ?? "here") } }
-                if !isHere, !s.repo.isBare { Divider(); Button("Merge into Mine…  (git merge)") { m.askMerge(b) }; if b.kind != .tag { Button("Move Mine on Top…  (git rebase)") { m.askRebase(b) } } }
-                Divider()
-                if b.kind != .here, !s.repo.isBare { Button("New Branch Here…  (git switch -c)") { m.askNewBranch(at: b.commit, b.name.text) } }
-                if b.kind == .here { ForEach(s.refs.remotes) { r in Button("Send to “\(r.name)”…  (git push)") { m.askSend(b, to: r) } }; Button("Rename…  (git branch -m)") { m.askRename(b) } }
-                if b.kind == .tag, !s.refs.remotes.isEmpty { Button("Send This Tag…  (git push)") { m.askSendTag(b) } }
-                if b.kind != .server { Button("Delete…  (git \(b.kind == .tag ? "tag -d" : "branch -D"))") { m.askDelete(b) }.disabled(isHere || b.usedIn != nil) }
+            MenuButton("More", name: "More for \(b.name.text)") {
+                ActionItem("Show in the History") { m.history.go(to: b.commit) }
+                ActionItem("Compare with My Files  (git diff)") { m.history.compareWithNow(b.commit, b.name.text) }
+                if let h = s.state.head, !isHere { ActionItem("Compare with Where I Am  (git diff)") { m.history.compare(b.commit, b.name.text, h, s.state.branch?.text ?? "here") } }
+                if !isHere, !s.repo.isBare { NSMenuItem.separator(); ActionItem("Merge into Mine…  (git merge)") { m.askMerge(b) }; if b.kind != .tag { ActionItem("Move Mine on Top…  (git rebase)") { m.askRebase(b) } } }
+                NSMenuItem.separator()
+                if b.kind != .here, !s.repo.isBare { ActionItem("New Branch Here…  (git switch -c)") { m.askNewBranch(at: b.commit, b.name.text) } }
+                if b.kind == .here { for r in s.refs.remotes { ActionItem("Send to “\(r.name)”…  (git push)") { m.askSend(b, to: r) } }; ActionItem("Rename…  (git branch -m)") { m.askRename(b) } }
+                if b.kind == .tag, !s.refs.remotes.isEmpty { ActionItem("Send This Tag…  (git push)") { m.askSendTag(b) } }
+                if b.kind != .server { ActionItem("Delete…  (git \(b.kind == .tag ? "tag -d" : "branch -D"))") { m.askDelete(b) }.off(isHere || b.usedIn != nil) }
             }
-            .menuStyle(.borderlessButton).fixedSize().font(.system(size: 13, weight: .semibold)).accessibilityLabel("More for \(b.name.text)")
         }
         .frame(minHeight: 36)
     }
@@ -195,11 +194,10 @@ struct WayBackPage: View {
             .accessibilityElement(children: .combine)
             Spacer(minLength: 8)
             if p.promise != nil, p.stage != .open { Button("Bring Back…") { model.askBringBack(p) }.modifier(PaneButton()).accessibilityLabel("Bring back: \(p.title)") }
-            Menu("More") {
-                if let c = p.commit { Button("Make a Branch There…  (git switch -c)") { model.askNewBranch(at: c, p.title) }; Button("Compare with My Files  (git diff)") { model.history.compareWithNow(c, p.title) } }
-                Button("Remove…") { model.askForget([p]) }.disabled(p.stage == .open)
+            MenuButton("More", name: "More for \(p.title)") {
+                if let c = p.commit { ActionItem("Make a Branch There…  (git switch -c)") { model.askNewBranch(at: c, p.title) }; ActionItem("Compare with My Files  (git diff)") { model.history.compareWithNow(c, p.title) } }
+                ActionItem("Remove…") { model.askForget([p]) }.off(p.stage == .open)
             }
-            .menuStyle(.borderlessButton).fixedSize().font(.system(size: 13, weight: .semibold)).accessibilityLabel("More for \(p.title)")
         }
         .frame(minHeight: 40)
     }

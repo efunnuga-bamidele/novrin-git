@@ -9,20 +9,18 @@ struct RepoBar: View {
     var body: some View {
         let s = model.state
         HStack(spacing: 10) {
-            ChipMenu(title: model.seen?.repo.name ?? Plain.text(((model.path ?? "") as NSString).lastPathComponent)) {
-                ForEach(model.memory.known) { k in Button(Plain.text((k.path as NSString).lastPathComponent)) { model.open(k.path, goes: false) } }
-                Divider()
-                Button("All Repositories") { model.section = .repositories }
+            MenuButton(model.seen?.repo.name ?? Plain.text(((model.path ?? "") as NSString).lastPathComponent), name: "Repository", isChip: true) {
+                for k in model.memory.known { ActionItem(Plain.text((k.path as NSString).lastPathComponent)) { model.open(k.path, goes: false) } }
+                NSMenuItem.separator()
+                ActionItem("All Repositories") { model.section = .repositories }
             }
-            .accessibilityLabel("Repository")
             if let s, let seen = model.seen {
-                ChipMenu(title: s.branch?.text ?? (s.head.map { "no branch, at \($0.prefix(8))" } ?? "no commit yet")) {
-                    ForEach(seen.refs.here.prefix(40)) { b in Button(b.name.text) { model.go(.branch(b)) }.disabled(b.name == s.branch) }
-                    Divider()
-                    Button("New Branch…") { model.askNewBranch() }
-                    Button("All Branches") { model.section = .branches }
+                MenuButton(s.branch?.text ?? (s.head.map { "no branch, at \($0.prefix(8))" } ?? "no commit yet"), name: "Branch", isChip: true) {
+                    for b in seen.refs.here.prefix(40) { ActionItem(b.name.text) { model.go(.branch(b)) }.off(b.name == s.branch) }
+                    NSMenuItem.separator()
+                    ActionItem("New Branch…") { model.askNewBranch() }
+                    ActionItem("All Branches") { model.section = .branches }
                 }
-                .accessibilityLabel("Branch")
                 Text(verbatim: standing(s, seen)).font(.system(size: 12.5)).foregroundStyle(.white.opacity(0.8)).lineLimit(1).truncationMode(.tail)
             }
             Spacer(minLength: 0)
@@ -263,13 +261,13 @@ struct ConflictView: View {
                     Text(verbatim: c.whole != nil ? "in conflict" : "\(count(c.blocks, "place", "places")) in conflict, \(work.answers.count { $0 == nil }) not decided").font(.system(size: 12)).foregroundStyle(skin.soft)
                 }
                 Spacer(minLength: 0)
-                Menu {
-                    if ![.bothGone].contains(c.clash), c.whole != .module { Button("Whole file: this side") { model.take(.here, c) }; Button("Whole file: other side") { model.take(.there, c) } }
-                    if c.disk != nil, c.whole == nil || c.whole == .odd { Button("Write the whole file by hand…") { model.sheet = .typed(work, block: nil) } }
-                    if c.disk != nil { Button("The file on the disk is right: mark as solved") { model.markSolved(c.path) } }
-                    if work.isOpen { Button("Forget my answers") { work.start() } }
-                    Button("Show in Finder") { model.showInFinder(c.path) }
-                } label: { Text("More") }.menuStyle(.borderlessButton).fixedSize().font(.system(size: 13, weight: .semibold))
+                MenuButton("More", name: "More for \(c.path.last.text)") {
+                    if ![.bothGone].contains(c.clash), c.whole != .module { ActionItem("Whole file: this side") { model.take(.here, c) }; ActionItem("Whole file: other side") { model.take(.there, c) } }
+                    if c.disk != nil, c.whole == nil || c.whole == .odd { ActionItem("Write the whole file by hand…") { model.sheet = .typed(work, block: nil) } }
+                    if c.disk != nil { ActionItem("The file on the disk is right: mark as solved") { model.markSolved(c.path) } }
+                    if work.isOpen { ActionItem("Forget my answers") { work.start() } }
+                    ActionItem("Show in Finder") { model.showInFinder(c.path) }
+                }
                 if c.whole == nil { Button { if let d = work.result { model.save(work, d, solves: true) } } label: { GitLabel("Save as Solved", "add") }.buttonStyle(MainButton()).disabled(!work.isComplete || work.newer != nil) }
             }
             .padding(.horizontal, 14).padding(.vertical, 9)
@@ -362,13 +360,12 @@ private struct BlockView: View {
             if showsBase, let base { side("Common start", "before both changed it", base, t.quiet, a == .base) }
             HStack(spacing: 6) {
                 pick("This Side", .here, a); pick("Other Side", .there, a); pick("Both", .hereThere, a)
-                Menu("More") {
-                    Button("Both, the other side first") { work.answer(number, .thereHere) }
-                    if base != nil { Button("The common start") { work.answer(number, .base) } }
-                    Button("Write by hand…") { model.sheet = .typed(work, block: number) }
-                    if a != nil { Button("Decide later") { work.answer(number, nil) } }
+                MenuButton("More", name: "More for place \(number + 1)") {
+                    ActionItem("Both, the other side first") { work.answer(number, .thereHere) }
+                    if base != nil { ActionItem("The common start") { work.answer(number, .base) } }
+                    ActionItem("Write by hand…") { model.sheet = .typed(work, block: number) }
+                    if a != nil { ActionItem("Decide later") { work.answer(number, nil) } }
                 }
-                .menuStyle(.borderlessButton).fixedSize().font(.system(size: 13, weight: .semibold)).accessibilityLabel("More for place \(number + 1)")
             }
             if let a, let r = result(a) { side("Result", "", r, t.quiet, true) }
         }

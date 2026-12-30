@@ -26,7 +26,8 @@ import NovrinKit
     /// Only ever the folder made above.
     static func cleanUp() { if SelfTest.folder == nil, let b = base, (b as NSString).lastPathComponent.hasPrefix("novrin-git-demo-") { try? FileManager.default.removeItem(atPath: b) } }
 
-    @discardableResult static func git(_ a: String..., in f: String, input: String? = nil, fails: Bool = false) -> String {
+    @discardableResult static func git(_ a: String..., in f: String, input: String? = nil, fails: Bool = false) -> String { git(list: a, in: f, input: input, fails: fails) }
+    @discardableResult static func git(list a: [String], in f: String, input: String? = nil, fails: Bool = false) -> String {
         precondition(f.hasPrefix(base! + "/"), "only inside the demo folder")
         let p = Process(), out = Pipe(), i = Pipe()
         p.executableURL = URL(fileURLWithPath: Git.places.first { FileManager.default.isExecutableFile(atPath: $0) }!)

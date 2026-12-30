@@ -290,7 +290,9 @@ public struct Worker: Sendable {
         guard let h = s.head else { throw Trouble("There is no commit here yet. Switch to the branch instead.") }
         let base = try repo.look(["merge-base", Name(h), Name(b.commit)])
         guard base.status == 0 else { throw Trouble("The two have no common start. This version does not merge them.") }
-        return try moving("Merged “\(b.name.text)”", ["merge", "--no-edit", "--no-autostash", "--no-overwrite-ignore", b.ref], s, from: base.out.line, to: b.commit, done: "“\(b.name.text)” is merged in.")
+        // The full name goes to git, so that a tag of the same name is not taken; the message has the short one, as git would write it
+        let words = "Merge \(b.kind == .tag ? "tag" : b.kind == .server ? "remote-tracking branch" : "branch") '\(b.name.text)'" + (s.branch.map { ["main", "master"].contains($0.text) ? "" : " into \($0.text)" } ?? "")
+        return try moving("Merged “\(b.name.text)”", ["merge", "--no-edit", "--no-autostash", "--no-overwrite-ignore", "-m", Name(words.utf8.map { $0 }), b.ref], s, from: base.out.line, to: b.commit, done: "“\(b.name.text)” is merged in.")
     }
     public func takeOver(_ c: Commit, _ seen: State) throws -> Outcome {
         let s = try check(seen, clean: true)

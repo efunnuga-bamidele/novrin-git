@@ -132,6 +132,7 @@ final class ActionItem: NSMenuItem {
         target = self
     }
     required init(coder: NSCoder) { fatalError("not from a file") }
+    @MainActor func off(_ isOff: Bool) -> ActionItem { isEnabled = !isOff; return self }
     @objc @MainActor private func go() { run() }
 }
 
@@ -203,15 +204,51 @@ struct TickChip: View {
     }
 }
 /// A menu that looks like a chip.
-struct ChipMenu<Content: View>: View {
-    let title: String
-    var symbol: String?
-    @ViewBuilder let content: Content
+/// A button that opens a menu. Unlike SwiftUI's own it has a full name for VoiceOver, so that ten times "More" can be told apart.
+struct MenuButton: View {
+    let title: String, name: String
+    var isChip = false
+    let items: @MainActor () -> [NSMenuItem]
+    @SwiftUI.State private var anchor = Anchor.Holder()
+    @Environment(\.palette) private var palette
+    @Environment(\.skin) private var skin
+    init(_ title: String, name: String, isChip: Bool = false, @MenuItems items: @escaping @MainActor () -> [NSMenuItem]) { (self.title, self.name, self.isChip, self.items) = (title, name, isChip, items) }
+    #if DEBUG
+    /// The self-test answers in place of the open menu, which would hold the app until a click.
+    static var asked: ((NSMenu) -> Void)?
+    #endif
     var body: some View {
-        Menu { content } label: { Text(verbatim: title) }
-            .menuStyle(.borderlessButton).menuIndicator(.visible).font(.system(size: 13, weight: .semibold)).fixedSize()
-            .padding(.horizontal, 10).frame(height: 30).background(.white.opacity(0.16), in: .rect(cornerRadius: 9)).overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(.white.opacity(0.16)))
+        if isChip { button.buttonStyle(.chip) } else { button.buttonStyle(.plain).foregroundStyle(skin.ink) }
     }
+    private var button: some View {
+        Button(action: open) { HStack(spacing: 4) { Text(verbatim: title).lineLimit(1).truncationMode(.middle).frame(maxWidth: 260).fixedSize(); Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold)).opacity(0.75) }.font(.system(size: 13, weight: .semibold)).frame(minHeight: isChip ? 0 : 24).contentShape(.rect) }
+            .background(Anchor(holder: anchor)).accessibilityLabel(title == name || title == "More" ? name : "\(name), \(title)").accessibilityHint("Opens a menu")
+    }
+    private func open() {
+        let m = NSMenu()
+        m.autoenablesItems = false
+        items().forEach(m.addItem)
+        #if DEBUG
+        if let asked = Self.asked { return asked(m) }
+        #endif
+        guard let v = anchor.view else { return }
+        m.popUp(positioning: nil, at: NSPoint(x: 0, y: v.isFlipped ? v.bounds.maxY + 5 : -5), in: v)
+    }
+    private struct Anchor: NSViewRepresentable {
+        final class Holder { weak var view: NSView? }
+        let holder: Holder
+        func makeNSView(context: Context) -> NSView { let v = NSView(); holder.view = v; return v }
+        func updateNSView(_ v: NSView, context: Context) { holder.view = v }
+    }
+}
+@resultBuilder enum MenuItems {
+    static func buildExpression(_ i: NSMenuItem) -> [NSMenuItem] { [i] }
+    static func buildExpression(_ i: [NSMenuItem]) -> [NSMenuItem] { i }
+    static func buildBlock(_ i: [NSMenuItem]...) -> [NSMenuItem] { i.flatMap(\.self) }
+    static func buildOptional(_ i: [NSMenuItem]?) -> [NSMenuItem] { i ?? [] }
+    static func buildEither(first i: [NSMenuItem]) -> [NSMenuItem] { i }
+    static func buildEither(second i: [NSMenuItem]) -> [NSMenuItem] { i }
+    static func buildArray(_ i: [[NSMenuItem]]) -> [NSMenuItem] { i.flatMap(\.self) }
 }
 
 struct RedButton: ButtonStyle {

@@ -37,12 +37,11 @@ private struct SearchBar: View {
                 field("Words in the message", $history.search.text).focused($isSearching).frame(minWidth: 120)
                 field("Person", $history.search.person).frame(maxWidth: 150)
                 field("File or folder", $history.search.file).frame(maxWidth: 190)
-                ChipMenu(title: span) {
-                    Button("Any time") { (history.search.since, history.search.until) = (nil, nil) }
-                    ForEach([(7, "The last 7 days"), (30, "The last 30 days"), (365, "The last year")], id: \.0) { d, t in Button(t) { (history.search.since, history.search.until) = (Calendar.current.startOfDay(for: .now.addingTimeInterval(-86_400 * Double(d))), nil) } }
-                    Button("From … to …") { model.sheet = .form(dates) }
+                MenuButton(span, name: "Time", isChip: true) {
+                    ActionItem("Any time") { (history.search.since, history.search.until) = (nil, nil) }
+                    for (d, t) in [(7, "The last 7 days"), (30, "The last 30 days"), (365, "The last year")] { ActionItem(t) { (history.search.since, history.search.until) = (Calendar.current.startOfDay(for: .now.addingTimeInterval(-86_400 * Double(d))), nil) } }
+                    ActionItem("From … to …") { model.sheet = .form(dates) }
                 }
-                .accessibilityLabel("Time")
             }
             if history.isLoading { ProgressView().controlSize(.small).accessibilityLabel("Reading the history") }
             Text(verbatim: "\(history.commits.count.formatted())\(history.commits.count >= Limits.commits ? " or more" : "")").font(.system(size: 12)).monospacedDigit().foregroundStyle(.white.opacity(0.8)).accessibilityLabel("\(history.commits.count) commits")
@@ -203,7 +202,7 @@ private struct DetailPane: View {
             VStack(alignment: .leading, spacing: 6) {
                 ScrollView { Text(verbatim: d.message.trimmingCharacters(in: .whitespacesAndNewlines)).font(.system(size: 13.5, weight: .medium)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }.frame(height: min(76, 19 * Double(max(1, min(4, d.message.split(separator: "\n").count + d.message.count / 45)))))
                 Text(verbatim: "\(d.author)\n\(when(d.authorDate))  ·  \(d.commit.id.prefix(10))\(d.isMerge ? "  ·  merge" : "")" + (d.committer != d.author ? "\nentered by \(d.committer)" : "")).font(.system(size: 11.5)).foregroundStyle(skin.soft).textSelection(.enabled).lineLimit(3)
-                CommitMenu(model: model, commit: d.commit)
+                MenuButton("What to do with it", name: "What to do with it") { commitItems(model, d.commit) }
             }
         }
     }
@@ -222,18 +221,5 @@ private struct DetailPane: View {
         if f.kind != .gone, !f.isModule { out.append(ActionItem("Who Wrote Which Line  (git blame)") { m.history.whoWrote(f.path, at: at) }) }
         out.append(ActionItem("Copy the Path") { m.copy(f.path.text) })
         return out
-    }
-}
-/// What can be done with a commit, also without a right click.
-private struct CommitMenu: View {
-    let model: GitModel, commit: Commit
-    var body: some View {
-        HStack(spacing: 8) {
-            Menu("What to do with it") {
-                ForEach(Array(commitItems(model, commit).enumerated()), id: \.offset) { _, i in if i.isSeparatorItem { Divider() } else { Button(i.title) { if let a = i.action { _ = i.target?.perform(a) } } } }
-            }
-            .menuStyle(.borderlessButton).fixedSize().font(.system(size: 13, weight: .semibold))
-            Spacer(minLength: 0)
-        }
     }
 }
