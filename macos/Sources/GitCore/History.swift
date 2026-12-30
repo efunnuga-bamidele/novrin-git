@@ -27,6 +27,23 @@ public struct Search: Sendable, Equatable {
     public var isFiltering: Bool { !text.isEmpty || !person.isEmpty || !file.isEmpty || since != nil || until != nil || only != nil }
 }
 
+/// Finds a part of a path, whether written in capitals or not.
+struct Like: Sendable {
+    private let part: [UInt8], text: String?
+    init(_ s: String) { part = Array(s.lowercased().utf8); text = part.allSatisfy { $0 < 128 } ? nil : s.lowercased() }
+    func fits(_ n: UnsafeBufferPointer<UInt8>) -> Bool {
+        if let text { return String(decoding: n, as: UTF8.self).lowercased().contains(text) }
+        guard let first = part.first else { return true }
+        guard n.count >= part.count else { return false }
+        func low(_ b: UInt8) -> UInt8 { b >= 65 && b <= 90 ? b | 32 : b }
+        next: for i in 0...(n.count - part.count) where low(n[i]) == first {
+            for k in 1..<max(part.count, 1) where low(n[i + k]) != part[k] { continue next }
+            return true
+        }
+        return false
+    }
+}
+
 /// The lines beside the history. For each commit: its lane, and which lanes come in from above, pass, and go out below.
 public struct Graph: Sendable {
     public struct Row: Sendable, Equatable { public var lane: UInt16, up: [UInt16], pass: [UInt16], down: [UInt16] }
@@ -57,8 +74,12 @@ extension Repo {
     /// Hands over the commits piece by piece, newest first. Ends early when `use` says false.
     public func history(_ s: Search = Search(), most: Int = Limits.commits, stop: Stop? = nil, use: @escaping ([Commit]) -> Bool) throws {
         if s.tip == nil, try !look(["for-each-ref", "--count=1", "--format=x", "refs/heads", "refs/remotes", "refs/tags"], stop: stop).out.isEmpty == false, try commit("HEAD", stop: stop) == nil { return }
-        var a: [Name] = ["log", "-z", "--topo-order", "--encoding=UTF-8", "--no-color", "--no-show-signature", "--no-ext-diff", "--no-textconv", "--no-notes", "--no-mailmap", Name("--max-count=\(most + 1)")]
-        a.append("--format=" + Repo.form + (s.only != nil ? "%x00" : ""))
+        var a: [Name] = ["log", "-z", "--topo-order", "--encoding=UTF-8", "--no-color", "--no-show-signature", "--no-ext-diff", "--no-textconv", "--no-notes", "--no-mailmap"]
+        // Git can match names itself, but looks through every folder for it; its plain list of names is many times quicker
+        let namesAsked = s.only == nil && !s.file.isEmpty
+        if s.person.isEmpty, !namesAsked { a.append(Name("--max-count=\(most)")) }
+        a.append("--format=" + (namesAsked ? "%x00" : "") + Repo.form + (s.only != nil ? "%x00" : ""))
+        if namesAsked { a += ["--name-only", "--no-renames"] }
         if !s.text.isEmpty { a += ["--regexp-ignore-case", "--fixed-strings", "--grep=" + Name(s.text)] }
         if let d = s.since { a.append(Name("--since-as-filter=@\(Int(d.timeIntervalSince1970))")) }
         if let d = s.until { a.append(Name("--until=@\(Int(d.timeIntervalSince1970))")) }
@@ -68,22 +89,18 @@ extension Repo {
             if try commit("HEAD", stop: stop) != nil { a.append("HEAD") }
         }
         a.append("--")
-        if let o = s.only { a.append(o) } else if !s.file.isEmpty {
-            let f = String(s.file.flatMap { "*?[]\\".contains($0) ? ["\\", $0] : [$0] })
-            a += [Name(":(top,icase,glob)**/*\(f)*"), Name(":(top,icase,glob)**/*\(f)*/**")]
-            if s.file.contains("/") { a.append(Name(":(top,icase,glob)\(f)*")); a.append(Name(":(top,icase,glob)\(f)*/**")) }
-        }
-        var reader = Reader(hasFile: s.only != nil), names: [String: String] = [:], count = 0, isEnough = false
+        if let o = s.only { a.append(o) }
+        var reader = Reader(hasFile: s.only != nil, like: namesAsked ? Like(s.file) : nil), names: [String: String] = [:], count = 0, isEnough = false
         let person = s.person.lowercased(), inner = Stop()
         func hand(_ all: [Commit]) {
             var c = person.isEmpty ? all : all.filter { $0.person.lowercased().contains(person) || $0.mail.lowercased().contains(person) }
             if count + c.count > most { c = Array(c.prefix(most - count)) }
             count += c.count
-            if !c.isEmpty, !isEnough, !use(c) { isEnough = true; inner.now() }
+            if !c.isEmpty, !isEnough, !use(c) || count >= most { isEnough = true; inner.now() }
         }
         struct Enough: Error {}
         do {
-            let r = try look(a, stop: stop, limit: nil, literal: s.file.isEmpty || s.only != nil, onOut: { b in
+            let r = try look(a, stop: stop, limit: nil, onOut: { b in
                 if isEnough { throw Enough() }
                 reader.take(b, &names)
                 if reader.done.count >= 2_000 || count == 0 { hand(reader.done); reader.done = [] }
@@ -95,18 +112,47 @@ extension Repo {
     }
     /// Takes the stream of `log -z` apart: six fields for a commit, and one or two more with a file name.
     private struct Reader {
-        let hasFile: Bool
+        let hasFile: Bool, like: Like?
+        /// With `like`: the fields of the commit at hand, and whether one of its files fits.
+        var open: [[UInt8]] = [], isFound = false
         var rest: [UInt8] = [], fields: [ArraySlice<UInt8>] = [], done: [Commit] = []
-        init(hasFile: Bool) { self.hasFile = hasFile }
+        init(hasFile: Bool, like: Like?) { self.hasFile = hasFile; self.like = like }
         mutating func take(_ b: UnsafeRawBufferPointer, _ names: inout [String: String]) {
             rest.append(contentsOf: b)
             read(&names)
         }
         mutating func finish(_ names: inout [String: String]) throws {
             if !rest.isEmpty { rest.append(0); read(&names) }
-            guard rest.isEmpty else { throw Trouble("Git answered in a way this app does not understand.") }
+            if like != nil { close(&names) }
+            guard rest.isEmpty, open.isEmpty else { throw Trouble("Git answered in a way this app does not understand.") }
+        }
+        /// Every commit begins with an empty piece, then come its six fields, then the names of its files, which are never empty.
+        private mutating func readNames(_ names: inout [String: String], _ like: Like) {
+            var at = 0
+            rest.withUnsafeBufferPointer { p in
+                while at < p.count, let z = memchr(p.baseAddress! + at, 0, p.count - at) {
+                    let end = p.baseAddress!.distance(to: z.assumingMemoryBound(to: UInt8.self))
+                    let piece = UnsafeBufferPointer(rebasing: p[at..<end])
+                    at = end + 1
+                    if open.count == 7 {
+                        if piece.isEmpty { close(&names); open = [[]] } else if !isFound { isFound = like.fits(piece.first == 10 ? UnsafeBufferPointer(rebasing: piece.dropFirst()) : piece) }
+                    } else { open.append(Array(piece)) }
+                }
+            }
+            rest.removeFirst(at)
+        }
+        private mutating func close(_ names: inout [String: String]) {
+            guard open.count == 7 else { return }
+            if isFound { done.append(Reader.commit(open[1...].map { String(decoding: $0, as: UTF8.self) }, &names)) }
+            open = []
+            isFound = false
+        }
+        private static func commit(_ f: [String], _ names: inout [String: String]) -> Commit {
+            func shared(_ s: String) -> String { let x = Plain.text(s); if let y = names[x] { return y }; names[x] = x; return x }
+            return Commit(id: f[0], parents: f[1].isEmpty ? [] : f[1].split(separator: " ").map(String.init), person: shared(f[2]), mail: shared(f[3]), date: Date(timeIntervalSince1970: Double(f[4]) ?? 0), title: Plain.text(f[5]))
         }
         private mutating func read(_ names: inout [String: String]) {
+            if let like { return readNames(&names, like) }
             let need = hasFile ? 8 : 6
             var from = 0, at = 0, f: [Range<Int>] = []
             f.reserveCapacity(need)
@@ -116,9 +162,7 @@ extension Repo {
                     f.append(at..<end)
                     at = end + 1
                     guard f.count == need else { continue }
-                    func s(_ n: Int) -> String { String(decoding: UnsafeBufferPointer(rebasing: p[f[n]]), as: UTF8.self) }
-                    func shared(_ n: Int) -> String { let x = Plain.text(s(n)); if let y = names[x] { return y }; names[x] = x; return x }
-                    var c = Commit(id: s(0), parents: f[1].isEmpty ? [] : s(1).split(separator: " ").map(String.init), person: shared(2), mail: shared(3), date: Date(timeIntervalSince1970: Double(s(4)) ?? 0), title: Plain.text(s(5)))
+                    var c = Reader.commit(f[..<6].map { String(decoding: UnsafeBufferPointer(rebasing: p[$0]), as: UTF8.self) }, &names)
                     if hasFile { let n = p[f[7]]; c.file = Name(n.first == 10 ? n.dropFirst() : n) }
                     done.append(c)
                     f.removeAll(keepingCapacity: true)

@@ -374,4 +374,36 @@ import Testing
         #expect(try r.state.entries.filter { $0.path == "x.up" }.isEmpty)
         #expect(try r.repo.state().filtersAreOff)
     }
+
+    @Test(arguments: [false, true]) func manyFilesGoTheSameWay(_ isUnborn: Bool) throws {
+        var seen: [[String]] = []
+        for many in [1_000, 1] {
+            let b = try Bench(), r = try b.make()
+            if !isUnborn { try r.commit("one", ["same": "s\n", "changed": "1\n", "gone": "g\n", "folder/in": "i\n", "file": "f\n", "moved": "a longer text\nto find again\n", "[a]*": "x\n", "ä\nb": "y\n"]) }
+            for n in ["changed", "[a]*", "ä\nb", "new/one", "-n", ":(top)x", "a"] { try r.write(n, "now \(n)\n") }
+            if !isUnborn {
+                try r.remove("gone"); try r.remove("folder"); try r.write("folder", "a file now\n"); try r.remove("file"); try r.write("file/in", "a folder now\n"); try r.remove("moved"); try r.write("moved2", "a longer text\nto find again\n")
+            }
+            chmod(r.path + "/changed", 0o755)
+            var w = try r.worker; w.many = many
+            let before = try r.git("ls-files", "-s")
+            try w.putIn(r.state.entries)
+            let put = try r.git("ls-files", "-s")
+            #expect(try r.state.unstaged.isEmpty && put != before)
+            try w.takeOut(r.state.staged)
+            #expect(try r.git("ls-files", "-s") == before && r.state.staged.isEmpty)
+            try w.putIn(r.state.entries)
+            #expect(try r.git("ls-files", "-s") == put && r.isWhole)
+            seen.append(try r.print.filter { !$0.contains("refs/heads") && $0.count != 41 })
+        }
+        #expect(seen[0] == seen[1])
+    }
+    @Test func searchForAFile() throws {
+        let b = try Bench(), r = try b.make()
+        let one = try r.commit("one", ["src/Garden.txt": "1\n", "Ä b/c": "1\n"]), two = try r.commit("two", ["other": "1\n"]), three = try r.commit("three", ["src/garden.txt.bak": "1\n"])
+        try r.git("commit", "-q", "--allow-empty", "-m", "nothing"); try r.remove("src/Garden.txt"); let five = try r.commit("five")
+        func find(_ t: String, _ most: Int = 100) throws -> [String] { var q = Search(), o: [String] = []; q.file = t; try r.repo.history(q, most: most) { o += $0.map(\.id); return true }; return o }
+        #expect(try find("GARDEN.t") == [five, three, one]); #expect(try find("src/g") == [five, three, one]); #expect(try find("ther") == [two])
+        #expect(try find("ä B/") == [one]); #expect(try find("*") == []); #expect(try find("garden", 2) == [five, three]); #expect(try find("one") == [])
+    }
 }

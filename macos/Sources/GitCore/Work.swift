@@ -23,6 +23,8 @@ public struct Worker: Sendable {
     public var log: (@Sendable (Command) -> Void)?
     /// What git says while it works on the network.
     public var progress: (@Sendable (String) -> Void)?
+    /// From how many files on git's own bulk command is used.
+    var many = 1_000
     var back: WayBack { WayBack(repo) }
 
     public init(_ r: Repo, trusted fingerprint: String, stop: Stop? = nil) {
@@ -93,13 +95,25 @@ public struct Worker: Sendable {
             throw Trouble(f == "lfs" ? "“\(p.text)” belongs to Git LFS (large files), and that program is not set up on this Mac. Without it the file would go into the repository the wrong way. Install Git LFS first." : "“\(p.text)” needs the program “\(f)”, which is not set up on this Mac.")
         }
         var p = try keepIndex(e, "Put a newer version into the next commit", "git add")
-        try act(["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"], input: e.map(\.path).piped, or: "The files could not be put into the commit.")
+        // "git add" holds every chosen file against every known one: with 20,000 files that takes a quarter of a minute, this two seconds
+        try act(e.count >= many ? ["update-index", "--add", "--remove", "--replace", "-z", "--stdin"] : ["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"], input: e.map(\.path).piped, or: "The files could not be put into the commit.")
         if p != nil { try back.finish(&p!, .done) }
     }
     public func takeOut(_ e: [Entry]) throws {
         try same(e)
         var p = try keepIndex(e, "Taken out of the next commit", "git reset -- …")
-        try act(["reset", "-q", "--pathspec-from-file=-", "--pathspec-file-nul"], input: e.flatMap { [$0.path] + [$0.from].compactMap(\.self) }.piped, or: "The files could not be taken out of the commit.")
+        let all = e.flatMap { [$0.path] + [$0.from].compactMap(\.self) }
+        if e.count >= many {
+            var gone = Set(all), there = Data()
+            if let head = try repo.commit("HEAD", stop: stop) {
+                for x in try repo.ask(["ls-tree", "-r", "-z", "--full-tree", Name(head)], stop: stop).pieces {
+                    guard let tab = x.bytes.firstIndex(of: 9), gone.remove(Name(Array(x.bytes[(tab + 1)...]))) != nil else { continue }
+                    there += x.bytes + [0]
+                }
+            }
+            let none = String(repeating: "0", count: repo.emptyTree.count)
+            try act(["update-index", "--add", "--replace", "-z", "--index-info"], input: gone.reduce(into: Data()) { $0 += Array("0 \(none)\t".utf8) + $1.bytes + [0] } + there, or: "The files could not be taken out of the commit.")
+        } else { try act(["reset", "-q", "--pathspec-from-file=-", "--pathspec-file-nul"], input: all.piped, or: "The files could not be taken out of the commit.") }
         if p != nil { try back.finish(&p!, .done) }
     }
     /// Puts single lines into the next commit or takes them out. `patch` is what the page showed, `chosen` are places in its lines.

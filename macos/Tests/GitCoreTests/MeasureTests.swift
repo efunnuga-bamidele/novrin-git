@@ -18,7 +18,7 @@ import Testing
             add("commit refs/heads/main\nmark :\(n + 1)\nauthor \(who) <\(who)@example.invalid> \(at) +0000\ncommitter \(who) <\(who)@example.invalid> \(at) +0000\ndata \(msg.utf8.count)\n\(msg)\n")
             if n > 1 { add("from :\(n % 10 == 0 ? n - 4 : n)\n") }
             if n > 20, n % 10 == 0 { add("merge :\(n)\n") }
-            if n == 1 { for f in 0..<50_000 { add("M 100644 :1 folder\(f / 500)/file \(f).txt\n") } } else { add("M 100644 inline folder\(n % 100)/log.txt\ndata \(String(n).utf8.count + 1)\n\(n)\n\n") }
+            if n == 1 { for f in 0..<50_000 { add("M 100644 :1 folder\(f / 500)/file \(f).txt\n") } } else { for k in n % 10 == 0 ? max(2, n - 4)...n : n...n { add("M 100644 inline folder\(k % 100)/log.txt\ndata \(String(k).utf8.count + 1)\n\(k)\n\n") } }
         }
         try time("making it") { try b.run(["fast-import", "--quiet"], in: r.path, input: d) }
         try time("writing 50,000 files") { try b.run(["reset", "-q", "--hard", "main"], in: r.path) }
