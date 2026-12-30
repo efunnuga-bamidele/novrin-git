@@ -7,7 +7,7 @@ Shows what a Git repository holds and what changed in it, and does the everyday 
 1. **Looking runs nothing.** A repository from a stranger can name programs in its settings and hooks. Opening, listing, comparing and searching never start one of them, never use the network and write nothing into the repository.
 2. **A question before the first change.** Before the first action that could run something from the repository, the app lists the programs the repository brings and asks whether this folder is trusted. If they change later, it asks again.
 3. **Way back first.** Before an action that can lose a commit or unsaved work, a safety point is kept. If it cannot be kept, the action does not start.
-4. **Checked again right before.** An action carries what the page showed (branch, commit, chosen contents). If that is no longer so, nothing is done and the page is read again.
+4. **Checked again right before.** An action carries what the page showed (branch, commit, chosen contents), and an answer counts only for the state in which the question was asked. If that is no longer so, nothing is done and the page is read again.
 5. **The network only on a click**: clone, get (fetch), get and take in (pull), send (push). No automatic fetch exists in this version.
 6. **No password, no key.** The app never asks for one, shows one or stores one. Git uses its own sign-in. Passwords inside an address are shown as "…".
 7. **No setting of Git is changed** without a button that says so (the name on commits; which place a branch belongs to; taking away a remote is not offered).
@@ -20,7 +20,7 @@ The real program is started, not `/usr/bin/git`: that one is only a pointer and 
 - Started directly, without a shell; names are handed over as bytes, lists of names through a pipe with a zero byte between them, always after `--` and with `--literal-pathspecs`.
 - A session and process group of its own, no terminal, all other open files closed. Stop sends the group a "please end", after 3 seconds "end now".
 - One thread for each running git, never one of Swift's few. A disk that does not answer holds up only that thread. Reading has a time limit (60 s; the history can only be stopped by hand) and a size limit.
-- The end is the end of git itself, not the end of its output: a hook that leaves a program behind cannot hang the app.
+- The end is the end of git itself, not the end of its output: a hook that leaves a program behind cannot hang the app. What is in the pipes at that moment is still read, for half a second at most.
 - All `GIT_*` variables of the outside are removed. `GIT_TERMINAL_PROMPT=0`, `GIT_EDITOR=:`.
 
 ### Looking (untrusted)
@@ -45,13 +45,17 @@ The names are found by reading the settings with `git config --list`, which runs
 
 ### Acting (trusted)
 
-Hooks, filters, signing and the user's settings work as they do in a terminal. Overridden: the file monitor, automatic clearing up (`gc.auto=0`, so that nothing is thrown away on the side), entering submodules, automatic putting aside (`autoStash`), moving other branches during a rebase. `user.useConfigOnly=true`: without a name, git would make one up from the name of the computer and publish it.
+Hooks, filters, signing and the user's settings work as they do in a terminal. Overridden: the file monitor, automatic clearing up (`gc.auto=0`, so that nothing is thrown away on the side), entering submodules, automatic putting aside (`autoStash`), moving other branches during a rebase, `rebase.instructionFormat` (it could write commands into the list of a rebase), and `merge.directoryRenames` (it could put a file at a place nobody looked at). `user.useConfigOnly=true`: without a name, git would make one up from the name of the computer and publish it.
 
 ### Trust
 
 What the repository brings: hooks as files (active ones), and in its own settings every key that names a program: `core.fsmonitor` (when it is a program), `core.hooksPath`, `core.sshCommand`, `core.gitProxy`, `core.askPass`, `core.editor`, `core.alternateRefsCommand`, `sequence.editor`, `gpg.*program`, `gpg.ssh.defaultKeyCommand`, `credential.*helper`, `filter.*`, `diff.external`, `diff.*.command`, `diff.*.textconv`, `merge.*.driver`, `remote.*.uploadpack`, `receivepack`, `vcs`, `hook.*`, `submodule.*.update`, `trailer.*.command`, `protocol.*.allow`, and included settings files. A fingerprint over these keys, their values and the contents of the hooks is kept with the yes. It is made again before every action. Another fingerprint: another question, "its programs have changed". Repositories the app itself made or cloned are trusted with their fingerprint at that time.
 
-The fingerprint does not follow what a hook in turn starts. The question says "trust this folder", not "these programs are harmless".
+**A server that is a folder on this Mac** (`file://`, a path, or an address rewritten to one) runs its own hooks as the user when something is sent there. Its hooks and settings belong to the list and the fingerprint. A clone from such a folder is not trusted by itself.
+
+**Hooks that come with another state.** With `core.hooksPath` inside the working folder, a merge, switch or rebase can bring new versions of them. When it does, that one action runs without hooks and says so; the next one asks about the new versions.
+
+The fingerprint does not follow what a hook in turn starts, nor scripts in the folder that a setting names. The question says "trust this folder", not "these programs are harmless".
 
 ## What is read and written
 
@@ -100,7 +104,7 @@ A path is a row of bytes. It is shown as text; what is not valid UTF-8, cannot b
 | Rename a branch | `branch -m` | name is free | nothing is lost |
 | Delete a branch, tag | `branch -D`, `tag -d` | a question that names commits only it has | the commit |
 | Put aside | `stash push -u` | | nothing is lost |
-| Bring back what was put aside | `stash apply`, then `drop` | clean | the stash |
+| Bring back what was put aside | `stash apply`, then `drop` | clean | the stash; it also stays when what was chosen for the commit no longer fits, or after a conflict |
 | Delete what was put aside | `stash drop` | a question | the stash |
 | Merge | `merge` | clean | the branch before |
 | Take over a commit | `cherry-pick` | clean, no merge commit | the branch before |
@@ -112,7 +116,7 @@ A path is a row of bytes. It is shown as text; what is not valid UTF-8, cannot b
 | Send | `push` | a page that names the place and lists the commits | nothing is lost |
 | Replace what is there | `push --force-with-lease=…` | the server still has what was last got; a warning that lists what disappears | the server's old commit |
 
-**Files in the way.** Git does not touch new files, but it silently overwrites files that are ignored. Before switching, merging, taking over and rebasing, the app looks whether a file that would be created is already there, or a folder of that name, and refuses with the names.
+**Files in the way.** Git does not touch new files, but it silently overwrites files that are ignored. Before switching, merging, taking over, undoing and rebasing, the app looks at every file the other side changes, and in a rebase at every file that one of my commits touches on the way. If one of them is on the disk but not known to Git here, or a folder has its name, it refuses with the names.
 
 **Committing** compares the branch, the last commit and all chosen contents with what the page shows, directly before.
 
@@ -130,7 +134,7 @@ For a text: blocks from the file as it lies on the disk, so that work done elsew
 
 **Breaking off** goes back to the state before. Because these actions start only when clean, that is exactly the old state; new files stay. When the unfinished merge was started somewhere else, the question says that this is not certain. The conflict files as they are at that moment are kept.
 
-Bringing back something put aside has no "unfinished" in Git. The app notes it in its folder. Breaking off then sets the known files back to the last commit; what was put aside still exists.
+Bringing back something put aside has no "unfinished" in Git. The app notes it in its folder. The note counts only as long as the last commit is the same. “Finish” or a commit ends it. Breaking off sets the known files back to the last commit. In each case what was put aside still exists.
 
 ## Way back
 
@@ -142,6 +146,7 @@ Bringing back never overwrites anything without a point of its own, so it can be
 - **Files**: go back to their place; what is there now is kept first.
 - **Index**: set back to the kept one.
 - **Broken-off action** on a clean folder: the known files are set back to the commit before, files that the action had just created are moved into the point.
+- **Broken-off correction** of the last commit: no file is touched. The app looks whether the commit was made, and removes the point or completes it.
 
 Points stay until the user removes them; the page shows how much room they take. Kept files are clones: on a Mac disk they need no room until the original changes.
 
@@ -149,7 +154,7 @@ Points stay until the user removes them; the page shows how much room they take.
 
 `fetch`, `push` and `clone` run git with its own sign-in: credential helper, SSH agent and keys. There is no terminal, so git and ssh cannot ask; they fail, and the app explains what is missing: no sign-in stored, key not accepted, server not known yet, no such repository, no connection.
 
-**Sending** names exactly one place, one branch and one commit: `push <remote> <commit>:refs/heads/<name>`. The page before shows the address, the branch, and all commits the server does not have, as far as is known from the last getting. Tags, other branches and submodules are not sent along, whatever the settings say. If the server has newer commits, git refuses, and the app says "get first".
+**Sending** names exactly one place, one branch and one commit: `push <remote> <commit>:refs/heads/<name>`. The page before shows the address, the branch, and all commits the server does not have, as far as is known from the last getting. When the branch there has another name, the page warns and the button names it. Tags, other branches and submodules are not sent along, whatever the settings say. If the server has newer commits, git refuses, and the app says "get first".
 
 **Replacing** has its own red button, only when the branches have gone apart. It lists the commits that disappear from the server, and holds only if the server still has the commit that was last got.
 

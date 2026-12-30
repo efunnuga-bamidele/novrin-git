@@ -9,8 +9,11 @@ public struct Sending: Sendable, Equatable {
     public let new: [Commit], newCount: Int, lost: [Commit], lostCount: Int
     /// Whether the branch does not belong to a place yet.
     public let isFirst: Bool
-    public var command: String { "git push \(remote.name) \(branch.text)" }
-    public var forceCommand: String { "git push --force-with-lease=\(there.text):\((old ?? "").prefix(10)) \(remote.name) \(branch.text)" }
+    /// The branch there has another name than the one here.
+    public var isElsewhere: Bool { there != branch }
+    private var names: String { isElsewhere ? "\(branch.text):\(there.text)" : branch.text }
+    public var command: String { "git push \(remote.name) \(names)" }
+    public var forceCommand: String { "git push --force-with-lease=\(there.text):\((old ?? "").prefix(10)) \(remote.name) \(names)" }
 }
 
 extension Repo {
@@ -94,6 +97,11 @@ extension Worker {
         let r: Ran
         do { r = try act(args + ["--", Name(s.remote.name), Name("\(s.commit):refs/heads/") + s.there], good: Set(0...127), network: true) } catch { if p != nil { try? back.finish(&p!, .done) }; throw error }
         guard r.isGood else {
+            // With several addresses one can have taken it before another refused
+            if r.out.text.split(separator: "\n").contains(where: { ["+\t", " \t", "*\t"].contains($0.prefix(2)) }) {
+                if p != nil { try back.finish(&p!, .done) }
+                throw Trouble("“\(s.remote.name)” has several addresses. At least one took it, and another did not.", details: r.out.text + r.error)
+            }
             if let p { try? back.forget(p) }
             let all = r.out.text + r.error
             if all.contains("stale info") { throw Trouble("Somebody has sent something new to the server since you last got it. Nothing was replaced. Get first, and look again.", .serverIsNewer, details: all) }
@@ -140,6 +148,7 @@ public enum Network {
         guard !a.isEmpty, !a.hasPrefix("-"), !a.contains("::"), !a.unicodeScalars.contains(where: Plain.isHidden) else { throw Trouble("This is not an address the app can use.") }
         if a.contains("://") { guard ["https", "http", "ssh", "git", "file"].contains(a.components(separatedBy: "://")[0].lowercased()) else { throw Trouble("The app can use https, http, ssh and git addresses, and folders on this Mac.") } }
         if let u = URLComponents(string: a), u.password != nil { throw Trouble("There is a password in this address. It would be stored readable in the settings of the repository. Take it out; Git asks its own sign-in for it.") }
+        if let u = URLComponents(string: a), ["https", "http"].contains(u.scheme?.lowercased()), let n = u.user, n.count >= 32 || ["ghp_", "gho_", "github_pat_", "glpat-", "hf_"].contains(where: n.hasPrefix) { throw Trouble("The name in this address looks like a key. It would be stored readable in the settings of the repository. Take it out; Git asks its own sign-in for it.") }
         return a
     }
     /// The name a clone would get.

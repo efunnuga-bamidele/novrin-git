@@ -17,7 +17,11 @@ public struct Branch: Sendable, Equatable, Identifiable {
 public struct Aside: Sendable, Equatable, Identifiable {
     public let id: String, title: String, date: Date, number: Int
     static let note = "/novrin-way-back/putting-back"
-    static func begun(_ r: Repo) -> String? { Disk.small(r.gitDir + note).map { $0.line }.flatMap { $0.count >= 40 && $0.allSatisfy(\.isHexDigit) ? $0 : nil } }
+    /// What is being brought back. With a newer commit it was finished, here or elsewhere.
+    static func begun(_ r: Repo, at head: String?) -> String? {
+        let w = Disk.small(r.gitDir + note)?.line.split(separator: " ").map(String.init) ?? []
+        return w.count == 2 && w[1] == head && w[0].count >= 40 && w[0].allSatisfy(\.isHexDigit) ? w[0] : nil
+    }
 }
 public struct Remote: Sendable, Equatable, Identifiable {
     public let name: String

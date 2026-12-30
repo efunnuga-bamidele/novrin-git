@@ -99,5 +99,62 @@ import Testing
         try await b.wait("the action") { !b.model.isWorking }
         #expect(many.count == 1)
     }
+    /// Two branches, and `main` is open.
+    private func two() async throws -> Bench {
+        let b = try Bench()
+        try b.git("init", "-q")
+        try b.write("a", "1\n"); try b.git("add", "-A"); try b.git("commit", "-qm", "one")
+        try b.git("branch", "release"); try b.git("switch", "-qc", "side"); try b.write("s", "s\n"); try b.git("add", "-A"); try b.git("commit", "-qm", "side"); try b.git("switch", "-q", "main")
+        try await b.open()
+        return b
+    }
+    @Test func aQuestionCountsOnlyForWhatItNamed() async throws {
+        let b = try await two(), side = try #require(b.model.seen?.refs.here.first { $0.name == "side" })
+        b.model.askMerge(side)
+        try await b.wait("the question") { b.model.sheet != nil }
+        guard case .ask(let a) = b.model.sheet else { Issue.record("no question"); return }
+        #expect(a.title.contains("main"))
+        try b.git("switch", "-q", "release")
+        try await b.open()
+        #expect(b.model.state?.branch == "release")
+        a.buttons[0].go()
+        try await b.wait("the action") { !b.model.isWorking }
+        #expect(b.model.messages.contains { $0.isBad && $0.text.contains("changed from outside") })
+        #expect(!FileManager.default.fileExists(atPath: b.base + "/r/s"))
+    }
+    @Test func onlyTheTickedCommitIsCorrected() async throws {
+        let b = try await two(), p = try #require(b.model.path)
+        b.model.amends = true
+        try await b.wait("the old message") { b.model.drafts[p] == "one" }
+        try b.git("commit", "-q", "--allow-empty", "-m", "newer")
+        try await b.open()
+        b.model.changes.commit()
+        try await b.wait("the action") { !b.model.isWorking }
+        #expect(!b.model.amends && b.model.messages.contains(where: \.isBad))
+        try await b.open()
+        let r = try #require(b.model.seen?.repo), h = try #require(try r.commit("HEAD"))
+        #expect(try r.detail(h).message.hasPrefix("newer"))
+        // Sent after the box was ticked: the question comes all the same
+        b.model.amends = true
+        try await b.wait("the old message") { b.model.drafts[p] == "newer" && !b.model.isWorking }
+        try b.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        b.model.changes.commit()
+        try await b.wait("the question") { b.model.sheet != nil }
+    }
+    @Test func aHalfWrittenMessageSurvivesAnotherRepository() async throws {
+        let b = try await two(), p = try #require(b.model.path)
+        b.model.drafts[p] = "Half a mess"
+        b.model.amends = true
+        try await b.wait("the old message") { b.model.drafts[p] == "one" && !b.model.isWorking }
+        b.model.close()
+        #expect(b.model.drafts[p] == "Half a mess" && !b.model.amends)
+    }
+    @Test func aChangeDuringALookIsReadAfterIt() async throws {
+        let b = try await two(), k = b.model.reads
+        b.model.look("Looking", { _, _ in Thread.sleep(forTimeInterval: 2.5) }) { _ in }
+        b.model.touched()
+        try await b.wait("reading") { b.model.reads > k }
+        #expect(!b.model.isWorking)
+    }
 }
 private final class Counter: @unchecked Sendable { private let l = NSLock(); private var n = 0; var count: Int { l.withLock { n } }; func add() { l.withLock { n += 1 } } }

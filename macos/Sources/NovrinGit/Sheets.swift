@@ -145,6 +145,7 @@ private struct SendSheet: View {
                 ForEach(s.remote.sendsTo, id: \.self) { Text(verbatim: "To: " + $0).font(.system(size: 13, weight: .medium)).textSelection(.enabled) }
                 Note("Branch there: “\(s.there.text)”\(s.old == nil ? ", new" : ""). Everybody who can read that server can see it then.")
             }
+            if s.isElsewhere { Hint(text: "The two have different names: your branch is “\(s.branch.text)”, and its commits go into “\(s.there.text)” on the server. If you do not want that, cancel.") }
             if s.lostCount > 0 {
                 Hint(text: "The server has \(count(s.lostCount, "commit", "commits")) that you do not have. Get and take them in first; then you can send.")
                 CommitList(commits: s.lost, whole: s.lostCount)
@@ -159,7 +160,7 @@ private struct SendSheet: View {
                 if s.lostCount > 0 {
                     Button("Get and Take In") { model.sheet = nil; model.getAndTakeIn() }.buttonStyle(MainButton())
                     if replaces { Button("Replace on the Server") { model.sheet = nil; model.send(s, force: true) }.buttonStyle(RedButton()) }
-                } else { Button("Send Now") { model.sheet = nil; model.send(s, force: false) }.buttonStyle(MainButton()).keyboardShortcut(.defaultAction) }
+                } else { Button(s.isElsewhere ? "Send into “\(s.there.text)”" : "Send Now") { model.sheet = nil; model.send(s, force: false) }.buttonStyle(MainButton()).keyboardShortcut(s.isElsewhere ? nil : .defaultAction) }
             }
         }
     }

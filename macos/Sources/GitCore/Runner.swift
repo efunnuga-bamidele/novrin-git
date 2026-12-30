@@ -101,7 +101,7 @@ enum Runner {
                 if w == pid || (w < 0 && errno == ECHILD) {
                     ended = .now
                     r.status = w == pid ? (s & 0x7F == 0 ? (s >> 8) & 0xFF : 128 + (s & 0x7F)) : -1
-                    // Something a hook left behind may hold the pipes open; what git itself said is already in them
+                    // Something a hook left behind may hold the pipes open and even go on talking. What git itself said is in them already, and one more round reads all of it
                     continue
                 }
                 if asked == nil {
@@ -109,7 +109,7 @@ enum Runner {
                     asked = .now
                     end(SIGTERM)
                 } else if let a = asked, Date.now.timeIntervalSince(a) > 3, !r.wasKilled { r.wasKilled = true; end(SIGKILL) } else if let a = asked, Date.now.timeIntervalSince(a) > 6 { break }
-            } else if !heard { break }
+            } else if !heard || Date.now.timeIntervalSince(ended!) > 0.5 { break }
         }
         if let problem { throw problem }
         return r

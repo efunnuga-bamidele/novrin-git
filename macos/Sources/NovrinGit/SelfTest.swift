@@ -300,7 +300,7 @@ import SwiftUI
         await key(15)
         await wait { m.state?.ahead == 0 }
         await press("Correct the last commit")
-        await wait { m.changes.amendIsSent }
+        await wait { m.path.map { m.drafts[$0] == "Fresher colours" } == true && !m.isWorking }
         await type("Freshest colours", into: "Message of the commit")
         await press("Correct")
         await expect("a warning when it was already sent") { w.attachedSheet != nil && shows("already") }

@@ -42,9 +42,16 @@ typealias State = GitCore.State
     var drafts: [String: String] = [:]
     var amends = false { didSet { if amends != oldValue { amendChanged() } } }
     private var draftBefore = ""
+    /// The commit that was the last one when “correct” was ticked.
+    private(set) var amending: String?
     let changes = ChangesModel(), history = HistoryModel()
     /// Told each time the repository was read. For the self-test.
     var reads = 0
+    /// Readings begun, and the number of the last one that ended.
+    private(set) var begun = 0
+    private(set) var ended = 0
+    /// Something changed while the app was busy.
+    private var isMissed = false
 
     private let store: JSONStore<Memory>, env: [String: String]
     private var canSave = true
@@ -174,10 +181,11 @@ typealias State = GitCore.State
         read()
     }
     func close() {
+        // First, while the path still says whose message it was
+        amends = false
         generation += 1
         watch?.end()
         (watch, watched, path, seen, trouble, isReading, wantsAgain) = (nil, [], nil, nil, nil, false, false)
-        amends = false
         changes.clear()
         history.clear()
         version += 1
@@ -189,14 +197,17 @@ typealias State = GitCore.State
         guard !isWaiting else { return }
         isWaiting = true
         let wait = max(0, max(1, lastTook * 4) - Date.now.timeIntervalSince(lastEnd))
-        Task { try? await Task.sleep(for: .seconds(wait)); isWaiting = false; if running == nil { read() } }
+        Task { try? await Task.sleep(for: .seconds(wait)); isWaiting = false; if running == nil { read() } else { isMissed = true } }
     }
+    private func over() { running = nil; if isMissed { isMissed = false; read() } }
     func read() {
         guard let git, let p = path else { return }
         if isReading { wantsAgain = true; return }
         isReading = true
         wantsAgain = false
-        let g = generation, t = trusted(p), begun = Date.now
+        begun += 1
+        let number = begun
+        let g = generation, t = trusted(p), start = Date.now
         Task {
             var new: Seen?, bad: Trouble?
             do {
@@ -209,7 +220,7 @@ typealias State = GitCore.State
                 }
             } catch { bad = Self.trouble(error) }
             guard g == generation else { return }
-            (isReading, lastEnd, lastTook) = (false, .now, Date.now.timeIntervalSince(begun))
+            (isReading, lastEnd, lastTook) = (false, .now, Date.now.timeIntervalSince(start))
             // What cannot be read is not shown as if it were still so
             (seen, trouble) = (new, bad)
             cards[p] = Card(seen: new?.state, trouble: bad)
@@ -219,6 +230,7 @@ typealias State = GitCore.State
             changes.update()
             history.update()
             reads += 1
+            ended = number
             if wantsAgain { read() }
         }
     }
@@ -250,10 +262,10 @@ typealias State = GitCore.State
     private func progress(_ id: UUID) -> @Sendable (String) -> Void { { s in Task { @MainActor in if self.running?.id == id, self.running?.stop.isSet == false { self.running?.words = s } } } }
     private var logger: @Sendable (Command) -> Void { { c in Task { @MainActor in self.log.append(c); if self.log.count > 300 { self.log.removeFirst(self.log.count - 300) } } } }
 
-    /// Runs one action with what the page shows now. If the repository brings programs nobody has agreed to, it asks first and goes on after a yes.
-    func act(_ title: String, _ go: @escaping @Sendable (Worker, State) throws -> Outcome?, then: (@MainActor (Outcome?) -> Void)? = nil) {
+    /// Runs one action with what the page shows now, or with what it showed when a question was asked (`on`). If the repository brings programs nobody has agreed to, it asks first and goes on after a yes.
+    func act(_ title: String, on asked: State? = nil, _ go: @escaping @Sendable (Worker, State) throws -> Outcome?, then: (@MainActor (Outcome?) -> Void)? = nil) {
         guard let s = seen, let p = path, running == nil else { return NSSound.beep() }
-        let r = begin(title), known = trusted(p), log = logger, words = progress(r.id)
+        let r = begin(title), known = trusted(p), log = logger, words = progress(r.id), state = asked ?? s.state
         Task {
             var out: Outcome?, bad: Trouble?, asks: Programs?
             do {
@@ -262,18 +274,19 @@ typealias State = GitCore.State
                     guard now.fingerprint == "none" || now.fingerprint == known else { return (nil, now) }
                     var w = Worker(s.repo, trusted: now.fingerprint, stop: r.stop)
                     (w.log, w.progress) = (log, words)
-                    return (try go(w, s.state), nil)
+                    return (try go(w, state), nil)
                 }
                 (out, asks) = x
             } catch { bad = Self.trouble(error) }
-            running = nil
             if let asks {
+                over()
                 sheet = .trust(asks, isAgain: known != nil) {
                     self.remember { m in if let n = m.known.firstIndex(where: { $0.path == p }) { m.known[n].trusted = asks.fingerprint } }
-                    self.act(title, go, then: then)
+                    self.act(title, on: state, go, then: then)
                 }
                 return
             }
+            (running, isMissed) = (nil, false)
             if let bad { failed(bad) } else {
                 if let out { say(out.text) }
                 if case .conflicts? = out { section = .changes }
@@ -287,7 +300,7 @@ typealias State = GitCore.State
         guard let s = seen, running == nil else { return NSSound.beep() }
         _ = begin(title)
         Task {
-            do { let x = try await apart { try go(s.repo, s.state) }; running = nil; then(x) } catch { running = nil; failed(Self.trouble(error)) }
+            do { let x = try await apart { try go(s.repo, s.state) }; over(); then(x) } catch { over(); failed(Self.trouble(error)) }
         }
     }
     private func failed(_ t: Trouble) {
@@ -308,19 +321,19 @@ typealias State = GitCore.State
         guard let git, running == nil else { return }
         _ = begin("Starting a repository")
         Task {
-            do { let p = try await apart { try Network.make(folder, git: git) }; running = nil; await own(p) } catch { running = nil; say(Self.trouble(error)) }
+            do { let p = try await apart { try Network.make(folder, git: git) }; over(); await own(p) } catch { over(); say(Self.trouble(error)) }
         }
     }
     func clone(_ address: String, _ folder: String) {
         guard let git, running == nil else { return }
         let r = begin("Cloning"), words = progress(r.id)
         Task {
-            do { let p = try await apart { try Network.clone(address, to: folder, git: git, stop: r.stop, progress: words) }; running = nil; await own(p) } catch { running = nil; say(Self.trouble(error)) }
+            do { let p = try await apart { try Network.clone(address, to: folder, git: git, stop: r.stop, progress: words) }; over(); await own(p) } catch { over(); say(Self.trouble(error)) }
         }
     }
-    /// What the app itself made: the programs in it now come from the user's own templates, not from a stranger.
+    /// What the app itself made: the programs in it now come from the user's own templates, not from a stranger. Those of a server in a folder may.
     private func own(_ p: String) async {
-        guard let git, let r = try? await apart({ let r = try Repo(p, git: git); return (r.folder, try Programs(r).fingerprint) }) else { return add([p]) }
+        guard let git, let r = try? await apart({ let r = try Repo(p, git: git); let p = try Programs(r); return (r.folder, p.hasServer ? nil : p.fingerprint) }) else { return add([p]) }
         remember { m in m.known.removeAll { $0.path == r.0 }; m.known.append(.init(path: r.0, trusted: r.1)) }
         open(r.0)
     }
@@ -330,13 +343,13 @@ typealias State = GitCore.State
 
     private func amendChanged() {
         guard let p = path else { return }
-        if !amends { drafts[p] = draftBefore; draftBefore = ""; return }
+        if !amends { drafts[p] = draftBefore; (draftBefore, amending) = ("", nil); return }
         draftBefore = drafts[p] ?? ""
         guard let h = seen?.state.head else { amends = false; return }
-        look("Reading the last commit", { r, _ in (try r.detail(h).message, try r.isOnServer(h)) }) { [weak self] m, isSent in
-            guard let self, self.amends, self.path == p else { return }
+        amending = h
+        look("Reading the last commit", { r, _ in try r.detail(h).message }) { [weak self] m in
+            guard let self, self.amends, self.amending == h, self.path == p else { return }
             self.drafts[p] = m.trimmingCharacters(in: .newlines)
-            self.changes.amendIsSent = isSent
         }
     }
 }

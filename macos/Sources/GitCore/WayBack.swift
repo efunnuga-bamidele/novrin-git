@@ -29,6 +29,7 @@ public struct Point: Codable, Sendable, Equatable, Identifiable {
     public var isBroken: Bool { stage == .begun }
     /// What bringing back would do, in words. Nil when only a branch can be made.
     public var promise: String? {
+        if isBroken, isSoft { return "This action was broken off. Your files stay as they are; the app looks how far it came and puts this entry in order." }
         if isBroken, movesBranch { return "This action was broken off. The files that Git knows go back to how they were before it." }
         var s: [String] = []
         for g in gone { s.append(g.message != nil ? "What was put aside is there again." : "“\(Name(g.ref.bytes.split(separator: 47, maxSplits: 2).last ?? []).text)” is there again.") }

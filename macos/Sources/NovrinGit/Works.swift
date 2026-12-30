@@ -89,7 +89,6 @@ import SwiftUI
     private(set) var conflictTrouble: Trouble?
     /// Answers that were given and not written yet, by repository and file.
     private(set) var works: [String: ConflictWork] = [:]
-    var amendIsSent = false
 
     func clear() { (keys, conflict, conflictTrouble) = ([], nil, nil); lines = []; isSetting = true; chosen = []; isSetting = false; diff.show(nil, nil); version += 1 }
     private func key(_ n: Int) -> Key? { if lines.indices.contains(n), case .file(let g, let e) = lines[n] { Key(group: g, path: e.path) } else { nil } }
@@ -159,8 +158,16 @@ import SwiftUI
         let text = m.drafts[p] ?? "", amend = m.amends
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return m.say(Trouble("Write a few words about the commit first.")) }
         guard amend || !s.staged.isEmpty || s.operation != nil else { return m.say(Trouble("Nothing is chosen yet. Tick the files that belong into this commit.")) }
-        let go: @MainActor () -> Void = { m.act(amend ? "Correcting the last commit" : "Committing", { w, s in try w.commit(text, s, amend: amend) }) { _ in if amend { m.amends = false } else { m.drafts[p] = "" } } }
-        guard amend, amendIsSent else { return go() }
+        if amend, m.amending != s.head {
+            m.amends = false
+            return m.say(Trouble("There is a newer last commit than the one you wanted to correct. Nothing was done; look at it and tick “Correct the last commit” again."))
+        }
+        let go: @MainActor () -> Void = { m.act(amend ? "Correcting the last commit" : "Committing", on: s, { w, s in try w.commit(text, s, amend: amend) }) { _ in if amend { m.amends = false } else { m.drafts[p] = "" } } }
+        guard amend, let h = s.head else { return go() }
+        // Asked anew at the click: it can have been sent since the box was ticked
+        m.look("Looking whether it was sent", { r, _ in try r.isOnServer(h) }) { isSent in if isSent { self.askAmendSent(m, go) } else { go() } }
+    }
+    private func askAmendSent(_ m: GitModel, _ go: @escaping @MainActor () -> Void) {
         m.sheet = .ask(Ask(title: "This commit was already sent", text: "A server already has the last commit, so others may have it too. Correcting it makes a second version of it. You would then have to replace the one on the server, and others get into trouble with theirs.", warning: "A new commit with the correction is the better way in most cases.", command: "git commit --amend", buttons: [.init("Correct It Anyway", .red, go)]))
     }
 }

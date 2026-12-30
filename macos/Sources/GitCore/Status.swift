@@ -100,7 +100,7 @@ extension Repo {
         if let m = small("MERGE_HEAD") { let n = m.split(separator: "\n").map(String.init); return Operation(kind: .merge, here: mine, there: n.map(title).joined(separator: ", "), before: s.head, other: n.first, message: message()) }
         if let c = small("CHERRY_PICK_HEAD") { return Operation(kind: .pick, here: mine, there: title(c), before: s.head, other: c, message: message()) }
         if let c = small("REVERT_HEAD") { return Operation(kind: .revert, here: mine, there: "without " + title(c), before: s.head, other: c, message: message()) }
-        if let a = Aside.begun(self), !s.isClean { return Operation(kind: .putBack, here: mine, there: "what was put aside", before: s.head, other: a) }
+        if let a = Aside.begun(self, at: s.head), !s.isClean { return Operation(kind: .putBack, here: mine, there: "what was put aside", before: s.head, other: a) }
         if has("BISECT_LOG") { return Operation(kind: .bisect, here: mine, there: "") }
         return nil
     }

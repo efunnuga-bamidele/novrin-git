@@ -17,9 +17,10 @@ extension GitModel {
     private func checkName(_ all: [String]) -> String? { let n = all[0]; return n.isEmpty ? "" : n.contains(" ") ? "No spaces, please. Use “-” instead." : nil }
     func askNewBranch(at c: String? = nil, _ words: String = "") {
         guard let h = c ?? state?.head else { return say(Trouble("Make a first commit before you make a branch.")) }
+        let now = state
         sheet = .form(Form(title: "New branch", text: "A branch is a line of work of its own. It starts \(words.isEmpty ? "where you are now" : "at “\(words)”").", lines: [.init(name: "Name", hint: "new-garden")], button: "Make the Branch", command: { "git switch -c \($0[0])" }, tick: "Switch to it right away", isTicked: true, check: { [weak self] in self?.checkName($0) }) { [weak self] t, goes in
             let n = t[0]
-            self?.act("Making a branch") { w, s in
+            self?.act("Making a branch", on: now) { w, s in
                 if !goes { return try w.newBranch(n, at: h) }
                 if let no = try w.repo.isNameFree(n, tag: false) { throw Trouble(no) }
                 return try w.go(.new(n, at: h), s)
@@ -42,25 +43,26 @@ extension GitModel {
 
     // MARK: Branches
 
-    func go(_ p: Worker.Place) { act("Switching") { w, s in try w.go(p, s) } }
+    func go(_ p: Worker.Place, on s: State? = nil) { act("Switching", on: s) { w, s in try w.go(p, s) } }
     func askGo(toCommit c: String, _ words: String) {
-        sheet = .ask(Ask(title: "Show the files as they were?", text: "The folder is set to the state of “\(words)”. You are then on no branch. Look around, and switch back to a branch afterwards. Commits you make there are on no branch.", command: "git switch --detach \(c.prefix(10))", buttons: [.init("Go There", .main) { [weak self] in self?.go(.commit(c)) }]))
+        let now = state
+        sheet = .ask(Ask(title: "Show the files as they were?", text: "The folder is set to the state of “\(words)”. You are then on no branch. Look around, and switch back to a branch afterwards. Commits you make there are on no branch.", command: "git switch --detach \(c.prefix(10))", buttons: [.init("Go There", .main) { [weak self] in self?.go(.commit(c), on: now) }]))
     }
     func askMerge(_ b: Branch) {
         guard let s = seen, let h = s.state.head else { return }
         look("Looking what comes in", { r, _ in try r.missing(b.commit, in: h) }) { [weak self] c in
             guard let self else { return }
             if c.isEmpty { return self.say("“\(b.name.text)” has nothing that is not here already.") }
-            self.sheet = .ask(Ask(title: "Merge “\(b.name.text)” into \(s.state.branch.map { "“\($0.text)”" } ?? "this state")?", text: "The work of “\(b.name.text)” comes in here. If both sides changed the same place, you decide; you can also break it off, and all is as before.", command: "git merge \(b.name.text)", heading: "What comes in", commits: c, buttons: [.init("Merge", .main) { [weak self] in self?.act("Merging") { w, s in try w.merge(b, s) } }]))
+            self.sheet = .ask(Ask(title: "Merge “\(b.name.text)” into \(s.state.branch.map { "“\($0.text)”" } ?? "this state")?", text: "The work of “\(b.name.text)” comes in here. If both sides changed the same place, you decide; you can also break it off, and all is as before.", command: "git merge \(b.name.text)", heading: "What comes in", commits: c, buttons: [.init("Merge", .main) { [weak self] in self?.act("Merging", on: s.state) { w, s in try w.merge(b, s) } }]))
         }
     }
     func askRebase(_ b: Branch) {
-        guard let r = seen?.repo, state?.branch != nil else { return say(Trouble("Switch to one of your branches first.")) }
+        guard let r = seen?.repo, let now = state, now.branch != nil else { return say(Trouble("Switch to one of your branches first.")) }
         look("Looking at your commits", { _, _ in try Worker(r, trusted: "").moves(onto: b) }) { [weak self] m in
             guard let self else { return }
             if m.hasMerges { return self.say(Trouble("There are merges among your commits. Moving them would take the merges apart, so this version does not do it. Use “Merge” instead.")) }
             if m.mine.isEmpty { return self.say("You have no commits that are not in “\(b.name.text)” already.") }
-            self.sheet = .ask(Ask(title: "Move your commits on top of “\(b.name.text)”?", text: "Your commits are written anew, as if you had started from “\(b.name.text)” today. They get new numbers.", warning: m.isSent ? "A server already has some of these commits. Others who have them would get into trouble. “Merge” is the better way here." : "", command: "git rebase \(b.name.text)", heading: "Your commits", commits: m.mine, buttons: [.init(m.isSent ? "Move Them Anyway" : "Move Them", m.isSent ? .red : .main) { [weak self] in self?.act("Moving commits") { w, s in try w.rebase(onto: b, s) } }]))
+            self.sheet = .ask(Ask(title: "Move your commits on top of “\(b.name.text)”?", text: "Your commits are written anew, as if you had started from “\(b.name.text)” today. They get new numbers.", warning: m.isSent ? "A server already has some of these commits. Others who have them would get into trouble. “Merge” is the better way here." : "", command: "git rebase \(b.name.text)", heading: "Your commits", commits: m.mine, buttons: [.init(m.isSent ? "Move Them Anyway" : "Move Them", m.isSent ? .red : .main) { [weak self] in self?.act("Moving commits", on: now) { w, s in try w.rebase(onto: b, s) } }]))
         }
     }
     func askDelete(_ b: Branch) {
@@ -77,25 +79,28 @@ extension GitModel {
     // MARK: Commits
 
     func askTakeOver(_ c: Commit) {
-        sheet = .ask(Ask(title: "Take over this commit?", text: "What it changed is done here as well, as a new commit on \(state?.branch.map { "“\($0.text)”" } ?? "this state").", command: "git cherry-pick \(c.id.prefix(10))", commits: [c], buttons: [.init("Take It Over", .main) { [weak self] in self?.act("Taking over a commit") { w, s in try w.takeOver(c, s) } }]))
+        let now = state
+        sheet = .ask(Ask(title: "Take over this commit?", text: "What it changed is done here as well, as a new commit on \(state?.branch.map { "“\($0.text)”" } ?? "this state").", command: "git cherry-pick \(c.id.prefix(10))", commits: [c], buttons: [.init("Take It Over", .main) { [weak self] in self?.act("Taking over a commit", on: now) { w, s in try w.takeOver(c, s) } }]))
     }
     func askUndo(_ c: Commit) {
-        sheet = .ask(Ask(title: "Undo this commit by a new one?", text: "A new commit does the opposite. The old one stays in the history, so this is safe even when others already have it.", command: "git revert \(c.id.prefix(10))", commits: [c], buttons: [.init("Undo It", .main) { [weak self] in self?.act("Undoing a commit") { w, s in try w.undo(c, s) } }]))
+        let now = state
+        sheet = .ask(Ask(title: "Undo this commit by a new one?", text: "A new commit does the opposite. The old one stays in the history, so this is safe even when others already have it.", command: "git revert \(c.id.prefix(10))", commits: [c], buttons: [.init("Undo It", .main) { [weak self] in self?.act("Undoing a commit", on: now) { w, s in try w.undo(c, s) } }]))
     }
 
     // MARK: Going on and breaking off
 
     func goOn() { act("Going on") { w, s in try w.goOn(s) } }
     func askBreakOff() {
-        guard let o = state?.operation else { return NSSound.beep() }
-        let isOurs = seen?.points.contains { $0.stage == .open } == true
-        sheet = .ask(Ask(title: "Break it off?", text: "“\(o.kind.word)” ends, and everything is as it was before it began. What you decided in the conflicts is not used.", warning: isOurs ? "“Way Back” keeps the files as they look now." : "This was not begun in this app. If there was unsaved work before it, that can be mixed up now. “Way Back” keeps the files as they look now.", command: o.kind == .putBack ? "git reset --hard" : "git \(o.kind.git) --abort", buttons: [.init("Break Off", .red) { [weak self] in self?.act("Breaking off") { w, s in try w.breakOff(s) } }]))
+        guard let now = state, let o = now.operation else { return NSSound.beep() }
+        let isOurs = seen?.points.contains { $0.stage == .open && $0.before == o.before } == true
+        sheet = .ask(Ask(title: "Break it off?", text: "“\(o.kind.word)” ends, and everything is as it was before it began. What you decided in the conflicts is not used.", warning: isOurs ? "“Way Back” keeps the files as they look now." : "This was not begun in this app. If there was unsaved work before it, that can be mixed up now. “Way Back” keeps the files as they look now.", command: o.kind == .putBack ? "git reset --hard" : "git \(o.kind.git) --abort", buttons: [.init("Break Off", .red) { [weak self] in self?.act("Breaking off", on: now) { w, s in try w.breakOff(s) } }]))
     }
 
     // MARK: Way Back
 
     func askBringBack(_ p: Point) {
-        sheet = .ask(Ask(title: "Bring this back?", text: p.promise ?? "", warning: "What is there now is kept as another entry first, so this can be undone too.", names: p.kept.prefix(100).map(\.path.text), buttons: [.init("Bring It Back", .main) { [weak self] in self?.act("Bringing back") { w, s in try w.bringBack(p, s) } }]))
+        let now = state
+        sheet = .ask(Ask(title: "Bring this back?", text: p.promise ?? "", warning: "What is there now is kept as another entry first, so this can be undone too.", names: p.kept.prefix(100).map(\.path.text), buttons: [.init("Bring It Back", .main) { [weak self] in self?.act("Bringing back", on: now) { w, s in try w.bringBack(p, s) } }]))
     }
     func askForget(_ p: [Point]) {
         sheet = .ask(Ask(title: p.count == 1 ? "Remove this entry?" : "Remove all \(p.count) entries?", text: "What \(p.count == 1 ? "it keeps" : "they keep") cannot be brought back after that.", warning: "This cannot be undone.", names: p.prefix(100).map { "\($0.title), \(when($0.date))" }, buttons: [.init(p.count == 1 ? "Remove" : "Remove All", .red) { [weak self] in self?.act("Removing") { w, _ in try w.forget(p); return .done("Removed.") } }]))
@@ -119,14 +124,14 @@ extension GitModel {
         act("Getting from “\(r.name)”", { w, _ in try w.get(r) }) { [weak self] _ in self?.afterRead { self?.takeIn() } }
     }
     /// Waits for the page to be read after an action, so that the next step starts from the new state.
-    private func afterRead(_ go: @escaping @MainActor () -> Void) { let n = reads; Task { let end = Date.now + 60; while reads == n, Date.now < end { try? await Task.sleep(for: .milliseconds(20)) }; if reads != n, running == nil { go() } } }
+    private func afterRead(_ go: @escaping @MainActor () -> Void) { let n = begun, p = path; Task { let end = Date.now + 60; while ended <= n, Date.now < end { try? await Task.sleep(for: .milliseconds(20)) }; if ended > n, path == p, running == nil { go() } } }
     private func takeIn() {
         guard let s = state else { return }
         if s.behind == 0 { return say("There is nothing new to take in.") }
         if s.ahead == 0 { return act("Taking in") { w, s in try w.takeIn(.merge, s) } }
         sheet = .ask(Ask(title: "Both sides have new commits", text: "\(count(s.behind, "commit is", "commits are")) new on the server, and \(count(s.ahead, "commit is", "commits are")) only here. Merge them, or write yours anew on top of the others. Merging is the safe choice; both can be taken back.", command: "git pull --no-rebase   or   git pull --rebase", buttons: [
-            .init("Put Mine on Top", .plain) { [weak self] in self?.act("Moving commits") { w, s in try w.takeIn(.rebase, s) } },
-            .init("Merge", .main) { [weak self] in self?.act("Merging") { w, s in try w.takeIn(.merge, s) } },
+            .init("Put Mine on Top", .plain) { [weak self] in self?.act("Moving commits", on: s) { w, s in try w.takeIn(.rebase, s) } },
+            .init("Merge", .main) { [weak self] in self?.act("Merging", on: s) { w, s in try w.takeIn(.merge, s) } },
         ]))
     }
     func askSend(_ branch: Branch? = nil, to: Remote? = nil) {

@@ -132,12 +132,13 @@ private struct OperationBar: View {
             Image(systemName: "arrow.triangle.merge").foregroundStyle(Tone.warning).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
                 Text(verbatim: "\(o.kind.word) is not finished\(o.steps > 1 ? ", step \(o.step) of \(o.steps)" : "")").font(.system(size: 13.5, weight: .semibold))
-                Text(verbatim: !known ? "It was begun in another program. Finish it there." : open > 0 ? "\(open == 1 ? "One file needs" : "\(open) files need") your decision. This side: \(o.here). Other side: \(o.there)." : o.kind == .merge ? "All conflicts are solved. A commit finishes it." : "All conflicts are solved.").font(.system(size: 12.5)).foregroundStyle(.white.opacity(0.85)).fixedSize(horizontal: false, vertical: true)
+                Text(verbatim: !known ? "It was begun in another program. Finish it there." : open > 0 ? "\(open == 1 ? "One file needs" : "\(open) files need") your decision. This side: \(o.here). Other side: \(o.there)." : o.kind == .merge ? "All conflicts are solved. A commit finishes it." : o.kind == .putBack ? "All conflicts are solved. “Finish” keeps the files as they are now." : "All conflicts are solved.").font(.system(size: 12.5)).foregroundStyle(.white.opacity(0.85)).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
             if known {
                 Button { model.askBreakOff() } label: { GitLabel("Break Off…", o.kind == .putBack ? "reset" : "--abort") }.buttonStyle(.chip)
                 if open == 0, [.rebase, .pick, .revert].contains(o.kind) { Button { model.goOn() } label: { GitLabel("Go On", "--continue") }.buttonStyle(MainButton()) }
+                if open == 0, o.kind == .putBack { Button("Finish") { model.goOn() }.buttonStyle(MainButton()) }
             }
         }
         .padding(.horizontal, 14).padding(.vertical, 9).background(.black.opacity(0.28), in: .rect(cornerRadius: 12))
