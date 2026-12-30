@@ -184,7 +184,7 @@ extension Worker {
                 try act(["checkout", side == .here ? "--ours" : "--theirs", "--", c.path], or: "This side could not be taken.")
                 try act(["add", "--", c.path], or: "It could not be marked as solved.")
             } else { try act(["rm", "-q", "--cached", "--", c.path], or: "The file could not be taken out.") }
-        } catch { if let at, f != nil { if Disk.facts(at) != nil { _ = Disk.with(at, unlink) }; try? Disk.move(back.file(p, 0), at) }; try? back.forget(p); throw error }
+        } catch { if let at, f != nil { if Disk.facts(at) != nil { _ = Disk.with(at, unlink) }; try? Disk.move(back.file(p, 0), at) }; if Disk.facts(back.file(p, 0)) != nil { try? back.finish(&p, .done) } else { try? back.forget(p) }; throw error }
         try back.finish(&p, .done)
         return .done(isThere ? "“\(c.path.text)” is solved." : "“\(c.path.text)” is deleted.")
     }

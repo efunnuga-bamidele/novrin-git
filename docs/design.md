@@ -15,7 +15,7 @@ Shows what a Git repository holds and what changed in it, and does the everyday 
 
 ## How git is called
 
-The real program is started, not `/usr/bin/git`: that one is only a pointer and opens an installation window when there is nothing behind it. Looked for in this order: the developer folder chosen on this Mac, Xcode, the command line tools. At least version 2.40. Without one, the start page says so and shows `xcode-select --install` to copy; the app does not install anything.
+The real program is started, not `/usr/bin/git`: that one is only a pointer and opens an installation window when there is nothing behind it. Looked for in this order: the developer folder chosen on this Mac, Xcode, the command line tools. At least version 2.42. Without one, the start page says so and shows `xcode-select --install` to copy; the app does not install anything.
 
 - Started directly, without a shell; names are handed over as bytes, lists of names through a pipe with a zero byte between them, always after `--` and with `--literal-pathspecs`.
 - A session and process group of its own, no terminal, all other open files closed. Stop sends the group a "please end", after 3 seconds "end now".
@@ -49,11 +49,11 @@ Hooks, filters, signing and the user's settings work as they do in a terminal. O
 
 ### Trust
 
-What the repository brings: hooks as files (active ones), and in its own settings every key that names a program: `core.fsmonitor` (when it is a program), `core.hooksPath`, `core.sshCommand`, `core.gitProxy`, `core.askPass`, `core.editor`, `core.alternateRefsCommand`, `sequence.editor`, `gpg.*program`, `gpg.ssh.defaultKeyCommand`, `credential.*helper`, `filter.*`, `diff.external`, `diff.*.command`, `diff.*.textconv`, `merge.*.driver`, `remote.*.uploadpack`, `receivepack`, `vcs`, `hook.*`, `submodule.*.update`, `trailer.*.command`, `protocol.*.allow`, and included settings files. A fingerprint over these keys, their values and the contents of the hooks is kept with the yes. It is made again before every action. Another fingerprint: another question, "its programs have changed". Repositories the app itself made or cloned are trusted with their fingerprint at that time.
+What the repository brings: hooks as files (active ones), and in its own settings every key that names a program: `core.fsmonitor` (when it is a program), `core.hooksPath`, `core.sshCommand`, `core.gitProxy`, `core.askPass`, `core.editor`, `core.alternateRefsCommand`, `sequence.editor`, `gpg.*program`, `gpg.ssh.defaultKeyCommand`, `credential.*helper`, `filter.*`, `diff.external`, `diff.*.command`, `diff.*.textconv`, `merge.*.driver`, `remote.*.uploadpack`, `receivepack`, `vcs`, `hook.*`, `submodule.*.update`, `trailer.*.command`, `protocol.*.allow`, `lfs.customtransfer.*`, `lfs.extension.*`, `fetch.bundleURI`, `remote.*.proxy`, everything under `http` except a few harmless ones (it could send the sign-in elsewhere or have a server write into any file), and included settings files. A fingerprint over these keys, their values and the contents of the hooks is kept with the yes. It is made again before every action. Another fingerprint: another question, "its programs have changed". Repositories the app itself made or cloned are trusted with their fingerprint at that time.
 
-**A server that is a folder on this Mac** (`file://`, a path, or an address rewritten to one) runs its own hooks as the user when something is sent there. Its hooks and settings belong to the list and the fingerprint. A clone from such a folder is not trusted by itself.
+**A server that is a folder on this Mac** (`file://`, a path, an address rewritten to one, or a remote without an address, whose name is then the path) runs its own hooks as the user when something is sent there. Its hooks and settings belong to the list and the fingerprint. A clone from such a folder is not trusted by itself.
 
-**Hooks that come with another state.** With `core.hooksPath` inside the working folder, a merge, switch or rebase can bring new versions of them. When it does, that one action runs without hooks and says so; the next one asks about the new versions.
+**Hooks that come with another state.** Hooks can lie in the working folder (`core.hooksPath`, or links that lead there), and a merge, switch or rebase can bring new versions. When it changes anything on the way to a hook, also where nothing is yet, that one action runs without hooks and says so; the next one asks about the new versions.
 
 The fingerprint does not follow what a hook in turn starts, nor scripts in the folder that a setting names. The question says "trust this folder", not "these programs are harmless".
 
@@ -145,7 +145,7 @@ Bringing back never overwrites anything without a point of its own, so it can be
 - **Branch, tag, put-aside deleted**: made again if the name is free.
 - **Files**: go back to their place; what is there now is kept first.
 - **Index**: set back to the kept one.
-- **Broken-off action** on a clean folder: the known files are set back to the commit before, files that the action had just created are moved into the point.
+- **Broken-off action** on a clean folder: the known files are set back to the commit before, files that the action had just created, and newer ones in the place of kept files, are moved into the point. If the branch has newer commits by now, nothing is done.
 - **Broken-off correction** of the last commit: no file is touched. The app looks whether the commit was made, and removes the point or completes it.
 
 Points stay until the user removes them; the page shows how much room they take. Kept files are clones: on a Mac disk they need no room until the original changes.

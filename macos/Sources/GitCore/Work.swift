@@ -26,7 +26,7 @@ public struct Worker: Sendable {
     /// From how many files on git's own bulk command is used.
     var many = 1_000
     /// For an action that brings other versions of the hooks than those the user agreed to.
-    private var isWithoutHooks = false
+    private var isWithoutHooks = false, hookNames: [String] = []
     var back: WayBack { WayBack(repo) }
 
     public init(_ r: Repo, trusted fingerprint: String, stop: Stop? = nil) {
@@ -49,7 +49,7 @@ public struct Worker: Sendable {
         if ["add", "reset", "checkout", "rm"].contains(args[0]) { e["GIT_LITERAL_PATHSPECS"] = "1" }
         if !network { e["GIT_NO_LAZY_FETCH"] = "1" }
         Repo.fence(repo.folder, &e)
-        Git.settings(Worker.settings + (isWithoutHooks ? [("core.hooksPath", "/dev/null")] : []), &e)
+        Git.settings(Worker.settings + (isWithoutHooks ? [("core.hooksPath", "/dev/null")] + hookNames.map { ("hook.\($0).enabled", "false") } : []), &e)
         let lock = repo.gitDir + "/index.lock", wasLocked = Disk.facts(Name(lock)) != nil
         let r = try Runner.run(.init(program: repo.git.path, args: args, env: e, folder: repo.folder, input: input, stop: stop, limit: nil), onErr: progress.map { p in { d in if let s = d.text.split(whereSeparator: { $0.isNewline || $0 == "\r" }).last { p(Plain.masked(Plain.text(String(s)))) } } })
         // Ended by force, git leaves its lock behind. It is ours: there was none before, and that git is gone
@@ -171,7 +171,7 @@ public struct Worker: Sendable {
         if o.kind == .putBack { try back.forget(p) } else { try back.finish(&p, .done, after: after) }
     }
     /// The safety point of what is under way. One that was finished elsewhere began at another commit.
-    private func open(_ o: Operation) -> Point? { back.points().all.first { $0.stage == .open && $0.before == o.before } }
+    private func open(_ o: Operation) -> Point? { back.points().all.first { $0.isOf(o) } }
 
     // MARK: Throwing away
 
@@ -192,7 +192,8 @@ public struct Worker: Sendable {
         func undo() {
             for k in p.kept where k.isThere { let f = back.file(p, k.number); if Disk.facts(f) != nil, let at = try? Disk.place(root, k.path, make: true) { if Disk.facts(at) != nil { _ = Disk.with(at, unlink) }; try? Disk.move(f, at) } }
             // What could not go back has its only copy here
-            if p.kept.contains(where: { $0.isThere && Disk.facts(back.file(p, $0.number)) != nil }) { try? back.finish(&p, .done) } else { try? back.forget(p) }
+            p.kept = p.kept.filter { $0.isThere && Disk.facts(back.file(p, $0.number)) != nil }
+            if p.kept.isEmpty { try? back.forget(p) } else { try? back.finish(&p, .done) }
         }
         do {
             for k in p.kept where k.isThere { try Disk.move(Disk.place(root, k.path), back.file(p, k.number)) }
@@ -236,9 +237,12 @@ public struct Worker: Sendable {
     /// The same, but without hooks when one of these files is a hook: nobody has agreed to the new version yet.
     private func hooksAside(_ p: [Name]) throws -> Worker {
         var w = self
-        guard let root = repo.root, let h = try Programs.hooks(repo), h.hasPrefix(root + "/") else { return w }
-        let at = Worker.low(Name(String(h.dropFirst(root.utf8.count + 1)))) + "/"
-        w.isWithoutHooks = p.contains { Worker.low($0).hasPrefix(at) }
+        guard let root = repo.root, !p.isEmpty else { return w }
+        let ways = try Programs.ways(repo), top = Worker.low(Name(root)) + "/"
+        let at = ways.places.map { Worker.low(Name($0)) + "/" }.filter { $0.hasPrefix(top) }.map { String($0.dropFirst(top.count)) }
+        // A hook, something in the folder of the hooks, or a link on the way there
+        if !at.isEmpty { w.isWithoutHooks = p.contains { let f = Worker.low($0) + "/"; return at.contains { f.hasPrefix($0) || $0.hasPrefix(f) } } }
+        w.hookNames = ways.names
         return w
     }
     private var hooksText: String { isWithoutHooks ? " The hooks of this repository did not run, because the other state brings other versions of them." : "" }
@@ -494,14 +498,16 @@ public struct Worker: Sendable {
         guard s.clashes.isEmpty else { throw Trouble("Some files are still in conflict.") }
         if o.kind == .putBack { try settle(o, s.head); return .done("Your work is back. It also stays put aside; delete it there when you no longer need it.") }
         guard [.rebase, .pick, .revert].contains(o.kind) else { throw Trouble("Finish this with a commit.") }
-        let r = try act([Name(o.kind.git), "--continue"], good: Set(0...127), or: "It could not go on.")
+        // The commits still to come can bring other hooks too
+        let w = o.kind == .rebase && o.before != nil ? try hooksAside(touched(s.head, o.before!, replays: [Name(o.before!), "--not", "HEAD"])) : self
+        let r = try w.act([Name(o.kind.git), "--continue"], good: Set(0...127), or: "It could not go on.")
         let now = try repo.state()
-        if now.operation == nil { try settle(o, now.head); return .done("“\(o.kind.word)” is finished.") }
+        if now.operation == nil { try settle(o, now.head); return .done("“\(o.kind.word)” is finished.\(w.hooksText)") }
         if !now.clashes.isEmpty { return .conflicts("The next commit has a conflict too.") }
         if now.isClean, r.status != 0 {
-            try act([Name(o.kind.git), "--skip"], good: Set(0...127))
+            try w.act([Name(o.kind.git), "--skip"], good: Set(0...127))
             let end = try repo.state()
-            if end.operation == nil { try settle(o, end.head); return .done("“\(o.kind.word)” is finished. A commit that had nothing left in it was passed over.") }
+            if end.operation == nil { try settle(o, end.head); return .done("“\(o.kind.word)” is finished. A commit that had nothing left in it was passed over.\(w.hooksText)") }
             return .conflicts("The next commit has a conflict too.")
         }
         throw Worker.explain(r, "It could not go on.")
@@ -527,7 +533,7 @@ public struct Worker: Sendable {
                 }
             }
         }
-        try act(args, or: "It could not be broken off.")
+        try (o.before.map { try hooksAside(touched(s.head, $0)) } ?? self).act(args, or: "It could not be broken off.")
         unlink(repo.gitDir + Aside.note)
         try back.finish(&p, .done)
         if p.kept.isEmpty { try? back.forget(p) }
@@ -574,6 +580,9 @@ public struct Worker: Sendable {
     }
     private func files(_ q: Point, _ s: State) throws {
         guard let root = repo.root else { return }
+        var q = q
+        // Broken off before it came to this file: it is still where it was
+        if q.isBroken { q.kept = q.kept.filter { k in !(k.isThere && Disk.facts(back.file(q, k.number)) == nil && (try? Disk.place(root, k.path)).flatMap(Disk.facts) != nil) } }
         for k in q.kept where k.isThere { guard Disk.facts(back.file(q, k.number)) != nil else { throw Trouble("The kept copy of “\(k.path.text)” is missing. Nothing was done.") } }
         var p = back.new("Before bringing back: \(q.title)", "(files)")
         for k in q.kept {
@@ -620,7 +629,13 @@ public struct Worker: Sendable {
         if let o = s.operation, ![.bisect, .mail, .putBack].contains(o.kind) { try act([Name(o.kind.git), "--abort"], or: "It could not be broken off."); s = try repo.state() }
         guard let before = q.before else { throw Trouble("Nothing was there before.") }
         guard s.head == before || s.head == q.target else { throw Trouble("There are newer commits, or the folder is on another branch now. Make a branch at the old state instead.") }
+        if let b = q.branch, try repo.commit("refs/heads/" + b) != before, !(s.branch == b && s.head == q.target) { throw Trouble("“\(b.text)” has newer commits by now. Nothing was done. Make a branch at the old state instead.") }
         guard let root = repo.root else { return .done("") }
+        for k in q.kept {
+            if let f = (try? Disk.place(root, k.path)).flatMap(Disk.facts), Disk.isFolder(f) { throw Trouble("There is a folder now where “\(k.path.text)” was. Move it away first.") }
+            if k.isThere, Disk.facts(back.file(q, k.number)) == nil { throw Trouble("The kept copy of “\(k.path.text)” is missing. Nothing was done.") }
+        }
+        let quiet = try hooksAside(touched(s.head, before))
         var p = back.new("Before setting right: \(q.title)", "git reset --hard")
         (p.branch, p.before) = (s.branch, s.head)
         try keepWork(s, &p)
@@ -633,8 +648,16 @@ public struct Worker: Sendable {
                 try Disk.move(Disk.place(root, e.path), back.file(p, p.kept.count - 1))
             }
         }
-        if s.branch != q.branch, let b = q.branch { try act(["symbolic-ref", "HEAD", "refs/heads/" + b]) }
-        try act(["reset", "--hard", Name(before), "--"], or: "The files could not be set back.")
+        // What stands in the place of a kept file and is in no commit
+        for k in q.kept where !p.kept.contains(where: { $0.path == k.path }) {
+            guard let at = try? Disk.place(root, k.path), Disk.facts(at) != nil else { continue }
+            p.kept.append(.init(path: k.path, number: p.kept.count, isThere: true))
+            try back.save(p)
+            try Disk.move(at, back.file(p, p.kept.count - 1))
+        }
+        // On no branch before: then none may be moved now
+        if s.branch != q.branch { try quiet.act(q.branch.map { ["symbolic-ref", "HEAD", "refs/heads/" + $0] } ?? ["update-ref", "--no-deref", "HEAD", Name(before)]) }
+        try quiet.act(["reset", "--hard", Name(before), "--"], or: "The files could not be set back.")
         unlink(repo.gitDir + Aside.note)
         // Unsaved work that was there before a switch
         for k in q.kept {

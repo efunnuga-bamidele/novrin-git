@@ -269,7 +269,7 @@ import SwiftUI
         await expect("a change from outside appears by itself") { rows("Changed files").contains { $0.hasPrefix("Later.txt") } }
         // An old picture of the file is not used
         await pick("Changed files", "Guide.md, changed, Not in it")
-        await wait { rows("Lines").count > 5 }
+        await wait { rows("Lines").contains { $0.contains("The summer party") } }
         m.isVisible = false
         Demo.write(here + "/Guide.md", "all new\n")
         try? await Task.sleep(for: .milliseconds(200))

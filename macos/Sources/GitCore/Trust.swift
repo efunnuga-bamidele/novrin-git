@@ -10,7 +10,9 @@ public struct Programs: Sendable, Equatable {
     /// A server that is a folder on this Mac brings some of them.
     public private(set) var hasServer = false
 
-    private static let single: Set<String> = ["core.hookspath", "core.sshcommand", "core.gitproxy", "core.askpass", "core.editor", "core.pager", "core.alternaterefscommand", "sequence.editor", "gpg.ssh.defaultkeycommand", "diff.external", "include.path"]
+    private static let single: Set<String> = ["core.hookspath", "core.sshcommand", "core.gitproxy", "core.askpass", "core.editor", "core.pager", "core.alternaterefscommand", "sequence.editor", "gpg.ssh.defaultkeycommand", "diff.external", "include.path", "fetch.bundleuri", "lfs.standalonetransferagent"]
+    /// Settings of the connection that lead nowhere else and write nothing.
+    private static let harmless: Set<String> = ["postbuffer", "lowspeedlimit", "lowspeedtime", "version", "maxrequests", "minsessions", "useragent"]
     private static func names(_ key: String, _ value: String) -> Bool {
         let k = key.lowercased(), end = k.split(separator: ".").last ?? ""
         if single.contains(k) { return true }
@@ -21,7 +23,10 @@ public struct Programs: Sendable, Equatable {
         case "filter", "hook", "includeif": return true
         case "diff": return end == "command" || end == "textconv"
         case "merge": return end == "driver"
-        case "remote": return ["uploadpack", "receivepack", "vcs"].contains(end)
+        case "remote": return ["uploadpack", "receivepack", "vcs", "proxy", "proxyauthmethod"].contains(end)
+        // They can send the sign-in elsewhere, or have a server write into any file of the user
+        case "http": return !harmless.contains(String(end))
+        case "lfs": return k.hasPrefix("lfs.customtransfer.") || k.hasPrefix("lfs.extension.") || end == "standalonetransferagent"
         case "submodule": return end == "update" && value.hasPrefix("!")
         case "trailer": return end == "command" || end == "cmd"
         case "protocol": return end == "allow"
@@ -40,15 +45,43 @@ public struct Programs: Sendable, Equatable {
         guard let h = pairs(p).last(where: { $0.key.lowercased() == "core.hookspath" })?.value else { return repo.commonDir + "/hooks" }
         return h.hasPrefix("~/") ? (repo.git.env["HOME"] ?? "") + h.dropFirst() : h.hasPrefix("/") ? h : repo.folder + "/" + h
     }
-    /// The folder of the hooks, without links and dots. Nil when there is none.
-    static func hooks(_ repo: Repo) throws -> String? { Repo.real(hooks(repo, try repo.ask(["config", "--list", "-z", "--show-scope"], or: "The settings of this repository cannot be read.").pieces)) }
+    /// Every place on the way to the hooks, links and what they lead to, also where nothing is yet; and the names of hooks in the settings.
+    static func ways(_ repo: Repo) throws -> (places: [String], names: [String]) {
+        let p = try repo.ask(["config", "--list", "-z", "--show-scope"], or: "The settings of this repository cannot be read.").pieces, folder = hooks(repo, p)
+        let inside = ((try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []).map { folder + "/" + $0 }
+        return (Array(Set(([folder] + inside).flatMap(trail))), Array(Set(pairs(p).map(\.key).filter { $0.lowercased().hasPrefix("hook.") && $0.split(separator: ".").count > 2 }.map { String($0.dropFirst(5)[..<$0.dropFirst(5).lastIndex(of: ".")!]) })))
+    }
+    private static func trail(_ p: String) -> [String] {
+        var at = "", rest = p.split(separator: "/").map(String.init), out: [String] = []
+        while !rest.isEmpty {
+            let c = rest.removeFirst()
+            if c == "." { continue }
+            if c == ".." { at = at.isEmpty ? "" : String(at[..<at.lastIndex(of: "/")!]); continue }
+            if out.count < 40, let to = try? FileManager.default.destinationOfSymbolicLink(atPath: at + "/" + c) {
+                out.append(at + "/" + c)
+                if to.hasPrefix("/") { at = "" }
+                rest = to.split(separator: "/").map(String.init) + rest
+            } else { at += "/" + c }
+        }
+        return out + [at]
+    }
     /// Repositories on this Mac that a remote leads to, also by way of a rule that rewrites addresses.
     private static func serverFolders(_ repo: Repo, _ p: [Name]) -> [String] {
-        var urls: [String] = [], rules: [(String, String)] = []
+        var urls: [String] = [], rules: [(String, String)] = [], names: Set<String> = [], plain: [String: Bool] = [:]
         for (_, key, value, _) in pairs(p) {
             let k = key.lowercased()
+            if k.hasPrefix("remote."), k.split(separator: ".").count > 2 {
+                let n = String(key.dropFirst(7)[..<key.dropFirst(7).lastIndex(of: ".")!])
+                names.insert(n)
+                if k.hasSuffix(".url") { plain[n] = !value.isEmpty && plain[n] != false }
+            }
             if k.hasPrefix("remote."), k.hasSuffix(".url") || k.hasSuffix(".pushurl") { urls.append(value) }
             for end in [".insteadof", ".pushinsteadof"] where k.hasPrefix("url.") && k.hasSuffix(end) { rules.append((value, String(key.dropFirst(4).dropLast(end.count)))) }
+        }
+        // Without an address git takes one from an old kind of file, or the name itself
+        for n in names where plain[n] != true {
+            urls.append(n)
+            for a in [[], ["--push"]] as [[Name]] { if let r = try? repo.look(["remote", "get-url", "--all"] + a + ["--", Name(n)]), r.isGood { urls += r.out.text.split(separator: "\n").map(String.init) } }
         }
         urls += urls.flatMap { u in rules.filter { u.hasPrefix($0.0) }.map { $0.1 + u.dropFirst($0.0.count) } }
         var out: [String] = []
@@ -73,7 +106,7 @@ public struct Programs: Sendable, Equatable {
         func add(_ d: some DataProtocol) { withUnsafeBytes(of: UInt64(d.count)) { print.update(bufferPointer: $0) }; print.update(data: d) }
         func settings(_ p: [Name], _ what: String) {
             for (scope, key, value, raw) in Programs.pairs(p) where (scope == "local" || scope == "worktree") && Programs.names(key, value) {
-                items.append(Item(what: what + "etting \(Plain.text(key))", detail: Plain.masked(Plain.text(value))))
+                items.append(Item(what: what + "etting \(Plain.text(key))", detail: key.lowercased().hasSuffix("extraheader") ? "…" : Plain.masked(Plain.text(value))))
                 add(raw)
             }
         }

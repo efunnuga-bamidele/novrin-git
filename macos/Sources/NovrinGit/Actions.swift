@@ -92,7 +92,7 @@ extension GitModel {
     func goOn() { act("Going on") { w, s in try w.goOn(s) } }
     func askBreakOff() {
         guard let now = state, let o = now.operation else { return NSSound.beep() }
-        let isOurs = seen?.points.contains { $0.stage == .open && $0.before == o.before } == true
+        let isOurs = seen?.points.contains { $0.isOf(o) } == true
         sheet = .ask(Ask(title: "Break it off?", text: "“\(o.kind.word)” ends, and everything is as it was before it began. What you decided in the conflicts is not used.", warning: isOurs ? "“Way Back” keeps the files as they look now." : "This was not begun in this app. If there was unsaved work before it, that can be mixed up now. “Way Back” keeps the files as they look now.", command: o.kind == .putBack ? "git reset --hard" : "git \(o.kind.git) --abort", buttons: [.init("Break Off", .red) { [weak self] in self?.act("Breaking off", on: now) { w, s in try w.breakOff(s) } }]))
     }
 
@@ -127,6 +127,7 @@ extension GitModel {
     private func afterRead(_ go: @escaping @MainActor () -> Void) { let n = begun, p = path; Task { let end = Date.now + 60; while ended <= n, Date.now < end { try? await Task.sleep(for: .milliseconds(20)) }; if ended > n, path == p, running == nil { go() } } }
     private func takeIn() {
         guard let s = state else { return }
+        if s.isUpstreamGone { return say(Trouble("“\(s.upstream?.text ?? "")” is no longer on the server.")) }
         if s.behind == 0 { return say("There is nothing new to take in.") }
         if s.ahead == 0 { return act("Taking in") { w, s in try w.takeIn(.merge, s) } }
         sheet = .ask(Ask(title: "Both sides have new commits", text: "\(count(s.behind, "commit is", "commits are")) new on the server, and \(count(s.ahead, "commit is", "commits are")) only here. Merge them, or write yours anew on top of the others. Merging is the safe choice; both can be taken back.", command: "git pull --no-rebase   or   git pull --rebase", buttons: [

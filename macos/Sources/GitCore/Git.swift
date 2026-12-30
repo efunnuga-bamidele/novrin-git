@@ -17,7 +17,7 @@ public struct Git: Sendable {
         guard r.isGood else { throw Trouble("Git does not start.", .noGit, details: r.error) }
         version = r.out.line.replacingOccurrences(of: "git version ", with: "")
         let n = version.split(separator: ".").prefix(2).map { Int($0.prefix(while: \.isNumber)) ?? 0 }
-        guard n.count == 2, (n[0], n[1]) >= (2, 40) else { throw Trouble("The Git on this Mac is too old (\(version)). Version 2.40 or newer is needed.", .noGit) }
+        guard n.count == 2, (n[0], n[1]) >= (2, 42) else { throw Trouble("The Git on this Mac is too old (\(version)). Version 2.42 or newer is needed.", .noGit) }
     }
     public static func find(in places: [String] = places, env: [String: String] = outside()) throws -> Git {
         guard let p = places.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {

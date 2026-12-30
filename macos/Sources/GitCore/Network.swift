@@ -114,6 +114,7 @@ extension Worker {
         return .done(force ? "“\(s.there.text)” on “\(s.remote.name)” is replaced. “Way Back” has the old commits." : "Sent to “\(s.remote.name)”.")
     }
     public func sendTag(_ t: Branch, to r: Remote) throws -> Outcome {
+        guard try repo.remote(r.name) == r else { throw Trouble("The address of “\(r.name)” was changed meanwhile. Look at it again.", .changed) }
         guard !r.name.hasPrefix("-"), try repo.settings("remote.\(r.name).mirror").last != "true" else { throw Trouble("This version does not send tags to this place.") }
         let x = try act(["push", "--porcelain", "--no-follow-tags", "--no-recurse-submodules", "--", Name(r.name), Name("\(t.object):") + t.ref], good: Set(0...127), network: true)
         guard x.isGood else { throw (x.out.text + x.error).contains("already exists") ? Trouble("The server already has another tag with this name. Nothing was sent.") : Worker.server(x, "Sending did not work.") }

@@ -33,7 +33,7 @@ import NovrinKit
         p.executableURL = URL(fileURLWithPath: Git.places.first { FileManager.default.isExecutableFile(atPath: $0) }!)
         p.arguments = a
         p.currentDirectoryURL = URL(fileURLWithPath: f)
-        p.environment = env.merging(["GIT_CEILING_DIRECTORIES": base!, "GIT_EDITOR": ":"]) { $1 }
+        p.environment = env.merging(["GIT_CEILING_DIRECTORIES": base!, "GIT_EDITOR": ":", "GIT_OPTIONAL_LOCKS": "0"]) { $1 }
         (p.standardOutput, p.standardError, p.standardInput) = (out, out, i)
         try! p.run()
         if let input { i.fileHandleForWriting.write(Data(input.utf8)) }

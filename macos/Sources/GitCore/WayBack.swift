@@ -27,6 +27,8 @@ public struct Point: Codable, Sendable, Equatable, Identifiable {
     var loose: String?
 
     public var isBroken: Bool { stage == .begun }
+    /// Whether it belongs to what is under way now. A merge that was ended elsewhere had another start or another aim.
+    public func isOf(_ o: Operation) -> Bool { stage == .open && before == o.before && (![.merge, .pick, .revert].contains(o.kind) || o.kind == .revert || target == o.other) }
     /// What bringing back would do, in words. Nil when only a branch can be made.
     public var promise: String? {
         if isBroken, isSoft { return "This action was broken off. Your files stay as they are; the app looks how far it came and puts this entry in order." }
