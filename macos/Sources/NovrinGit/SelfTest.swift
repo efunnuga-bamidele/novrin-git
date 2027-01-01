@@ -263,14 +263,18 @@ import SwiftUI
         await press("Bring back: \(m.seen?.points.first { $0.title.contains("Songs") }?.title ?? "")")
         await answer("Bring this back?", "Bring It Back")
         await expect("the new file is back") { file("Songs.md")?.contains("harbour") == true }
+        await idle()
         // Something changed from outside is noticed by itself
         await key(19)
         Demo.write(here + "/Later.txt", "new\n")
         await expect("a change from outside appears by itself") { rows("Changed files").contains { $0.hasPrefix("Later.txt") } }
         // An old picture of the file is not used
         await pick("Changed files", "Guide.md, changed, Not in it")
-        await wait { rows("Lines").contains { $0.contains("The summer party") } }
         m.isVisible = false
+        // A reading that was already on its way would show the new file, and rightly so
+        try? await Task.sleep(for: .milliseconds(2500))
+        await idle()
+        await wait { !m.changes.diff.isLoading && rows("Lines").contains { $0.contains("The summer party") } }
         Demo.write(here + "/Guide.md", "all new\n")
         try? await Task.sleep(for: .milliseconds(200))
         let index = git("ls-files", "-s", "--", "Guide.md")
