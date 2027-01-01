@@ -79,9 +79,18 @@ public struct Programs: Sendable, Equatable {
         let p = try repo.ask(["config", "--list", "-z", "--show-scope"], or: "The settings of this repository cannot be read.").pieces, folder = try hooks(repo, p)
         // Git's answer has no links any more, and leaves out a place where nothing is yet
         let named = try pairs(p).filter { $0.key.lowercased() == "core.hookspath" }.map { try path(repo, $0.value, in: repo.folder) }
-        let inside = ([folder] + named).flatMap { f in ((try? FileManager.default.contentsOfDirectory(atPath: f)) ?? []).map { f + "/" + $0 } }
+        let inside = ([folder] + named).flatMap { f in (listed(f) ?? known).map { f + "/" + $0 } }
         return (Array(Set(([folder] + named + inside).flatMap(trail))), Set(pairs(p).map { Key($0.key) }.compactMap { k in k.section == "hook" ? k.middle.map { Name($0) } : nil }).compactMap(\.exact))
     }
+    /// What lies in a folder. Empty when there is no folder; nil when there is one that cannot be listed: git can still start what is in it.
+    private static func listed(_ folder: String) -> [String]? {
+        if let l = try? FileManager.default.contentsOfDirectory(atPath: folder) { return l }
+        var s = stat()
+        guard stat(folder, &s) == 0 else { return errno == ENOENT || errno == ENOTDIR ? [] : nil }
+        return s.st_mode & S_IFMT == S_IFDIR ? nil : []
+    }
+    /// The hooks git knows, for a folder that cannot be listed.
+    private static let known = ["applypatch-msg", "pre-applypatch", "post-applypatch", "pre-commit", "pre-merge-commit", "prepare-commit-msg", "commit-msg", "post-commit", "pre-rebase", "post-checkout", "post-merge", "pre-push", "pre-receive", "update", "proc-receive", "post-receive", "post-update", "reference-transaction", "push-to-checkout", "pre-auto-gc", "post-rewrite", "sendemail-validate", "fsmonitor-watchman", "post-index-change"]
     private static func trail(_ p: String) -> [String] {
         var at = "", rest = p.cut(at: 47), out: [String] = []
         while !rest.isEmpty {
@@ -143,7 +152,12 @@ public struct Programs: Sendable, Equatable {
             }
         }
         func hooks(_ folder: String, _ what: String) {
-            for n in ((try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []).sorted() where !n.hasSuffix(".sample") && !n.hasPrefix(".") {
+            let all = Programs.listed(folder)
+            if all == nil {
+                items.append(Item(what: what + "ooks in a folder that does not show what is in it", detail: Plain.text(folder)))
+                add(Array("unlisted \(folder)".utf8))
+            }
+            for n in (all ?? Programs.known).sorted() where !n.hasSuffix(".sample") && !n.hasPrefix(".") {
                 let f = folder + "/" + n
                 var s = stat()
                 guard stat(f, &s) == 0, s.st_mode & S_IFMT == S_IFREG, s.st_mode & 0o111 != 0 else { continue }

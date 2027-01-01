@@ -7,6 +7,8 @@
 - **Security:** settings can include a file of the project itself. An action that would change such a file is now refused before it starts, because Git would read the new version, with new programs in it, before you are asked. Do that step in a terminal; the app then asks you again.
 - **Security:** the folder of the hooks is now found the way Git finds it, also when it is written as `~name/…` or in another of Git's special ways. Before, such hooks were not shown in the question and could run.
 - **Security:** putting work aside and bringing it back no longer run a hook that they have just changed.
+- **Security:** hooks in a folder that does not let anyone list what is in it were not seen, and could run without a question. You are now asked first.
+- An action no longer slows down or seems to hang while another window covers Novrin Git.
 - Fetching and sending stop when the address of the server was changed since the page showed it, also when only the user name in it is different, and when the name stands for a group of servers.
 - When a folder stands where a deleted file was, committing the deletion no longer takes in what is in the folder.
 - A branch whose name begins with a hyphen is no longer misread when you switch to it or rename it.

@@ -32,7 +32,14 @@ typealias State = GitCore.State
     private(set) var trouble: Trouble?
     private(set) var isReading = false
     private(set) var version = 0
-    private(set) var running: Running?
+    private(set) var running: Running? {
+        didSet {
+            // macOS slows an app down whose window nobody sees. Not while it does what the user asked for
+            if running != nil, awake == nil { awake = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "A Git action is running") }
+            if running == nil, let a = awake { ProcessInfo.processInfo.endActivity(a); awake = nil }
+        }
+    }
+    @ObservationIgnored private var awake: (any NSObjectProtocol)?
     private(set) var messages: [Message] = []
     private(set) var log: [Command] = []
     var sheet: Sheet?

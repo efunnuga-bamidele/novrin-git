@@ -12,6 +12,28 @@ import Testing
         return r
     }
     /// Git runs filters already for looking. Whatever changed since the yes, no look may start them.
+    /// A folder that may be entered but not listed looks empty, and git still runs what is in it.
+    @Test(arguments: [false, true]) func hooksInAFolderThatCannotBeListedAreAskedFor(isOwnPlace: Bool) throws {
+        let r = try Bench().make(); try r.commit("one", ["f.txt": "1\n"])
+        let trace = r.path + "/.git/trace", folder = isOwnPlace ? r.path + "/.git/own" : r.path + "/.git/hooks"
+        try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        #expect(try Programs(r.repo).fingerprint == "none")
+        if isOwnPlace { try r.git("config", "core.hooksPath", Name(folder)) }
+        try Data("#!/bin/sh\ntouch '\(trace)'\n".utf8).write(to: URL(fileURLWithPath: folder + "/pre-commit")); chmod(folder + "/pre-commit", 0o755)
+        chmod(folder, 0o311); defer { chmod(folder, 0o755) }
+        let seen = try Programs(r.repo)
+        #expect(seen.fingerprint != "none" && seen.items.count == (isOwnPlace ? 3 : 2), "\(seen.items)")
+        // Without a yes nothing is done, and the hook does not run
+        try r.write("f.txt", "2\n"); try r.git("add", "f.txt")
+        let w = Worker(try r.repo, trusted: "none"), now = try r.state
+        #expect(throws: Trouble.self) { _ = try w.commit("x", now) }
+        #expect(!FileManager.default.fileExists(atPath: trace))
+        // What is changed in it later needs a new yes
+        try Data("#!/bin/sh\nexit 1\n".utf8).write(to: URL(fileURLWithPath: folder + "/pre-commit"))
+        #expect(try Programs(r.repo).fingerprint != seen.fingerprint)
+        #expect(!FileManager.default.fileExists(atPath: trace))
+    }
+
     @Test(arguments: ["put in", "take out", "commit", "throw away", "switch", "merge"]) func noLookRunsANewFilter(_ what: String) throws {
         let b = try Bench(), r = try b.make()
         try r.commit("one", ["f.txt": "1", "g.txt": "1", ".gitattributes": "*.txt filter=x\n"])

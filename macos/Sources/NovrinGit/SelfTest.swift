@@ -13,8 +13,10 @@ import SwiftUI
     static func runIfAsked(_ app: AppDelegate) -> Bool {
         guard folder != nil else { return false }
         started = .now
+        // Its window is invisible, and macOS would put the app to sleep between two checks
+        awake = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "Self-test")
         // Not on the main thread: it also ends an app that hangs
-        DispatchQueue.global().asyncAfter(deadline: .now() + 240) { print("BAD  done within 240 s"); fflush(stdout); _exit(1) }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 240 * patience) { print("BAD  done within 240 s"); fflush(stdout); _exit(1) }
         for n in [NSWindow.didBecomeKeyNotification, NSWindow.didUpdateNotification] {
             NotificationCenter.default.addObserver(forName: n, object: nil, queue: nil) { n in
                 let w = n.object as? NSWindow
@@ -37,9 +39,12 @@ import SwiftUI
         print(ok ? "ok  " : "BAD ", what, String(format: "(%.1f)", Date.now.timeIntervalSince(started)), ok ? "" : "— \(m.section.rawValue), messages \(m.messages.map { $0.text + " " + $0.details }), running \(m.running?.title ?? "no"), trouble \(m.trouble?.text ?? "no"), sheet \(w.attachedSheet.map { strings(in: $0).joined(separator: "|") } ?? "none")")
         fflush(stdout)
     }
+    private static var awake: (any NSObjectProtocol)?
+    /// `NOVRIN_PATIENCE=4`: every limit is four times as long, for a Mac that is busy with other work. What is checked stays the same.
+    private static let patience = max(1, ProcessInfo.processInfo.environment["NOVRIN_PATIENCE"].flatMap(Double.init) ?? 1)
     @discardableResult private static func wait(_ s: Double = 10, _ check: () -> Bool) async -> Bool {
         // After a first failure the rest is only told, not waited for
-        let end = Date.now + (bad > 0 ? min(s, 0.8) : s)
+        let end = Date.now + (bad > 0 ? min(s, 0.8) : s) * patience
         while Date.now < end { if check() { return true }; try? await Task.sleep(for: .milliseconds(20)) }
         return check()
     }
