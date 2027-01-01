@@ -41,6 +41,7 @@ extension Worker {
     /// Gets what is new. Only the copies of the server's branches change.
     public func get(_ r: Remote) throws -> Outcome {
         guard !r.name.hasPrefix("-") else { throw Trouble("This place has a name that Git misreads.") }
+        guard try repo.remote(r.name) == r else { throw Trouble("The address of “\(r.name)” was changed meanwhile. Look at it again.", .changed) }
         for f in try repo.settings("remote.\(r.name).fetch") where !f.hasPrefix("^") {
             guard let to = f.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false).dropFirst().first else { continue }
             guard to.hasPrefix("refs/remotes/") else { throw Trouble("The settings of “\(r.name)” would write straight into your own branches or tags (\(to)). This version does not do that.") }

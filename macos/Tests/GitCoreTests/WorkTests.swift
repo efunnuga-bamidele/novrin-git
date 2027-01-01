@@ -11,6 +11,57 @@ import Testing
         try r.git("switch", "-q", "main"); try r.commit("main 1", ["f": t.replacingOccurrences(of: clash ? "line 3\n" : "line 15\n", with: "main\n"), "m": "m\n"])
         return r
     }
+    /// Git runs filters already for looking. Whatever changed since the yes, no look may start them.
+    @Test(arguments: ["put in", "take out", "commit", "throw away", "switch", "merge"]) func noLookRunsANewFilter(_ what: String) throws {
+        let b = try Bench(), r = try b.make()
+        try r.commit("one", ["f.txt": "1", "g.txt": "1", ".gitattributes": "*.txt filter=x\n"])
+        try r.git("switch", "-q", "-c", "side"); try r.commit("side", ["g.txt": "2"]); try r.git("switch", "-q", "main"); try r.commit("more", ["h": "1"])
+        if what != "merge" { try r.write("f.txt", "2") }
+        if what == "take out" || what == "commit" { try r.git("add", "f.txt") }
+        let w = try r.worker, seen = try r.state, e = seen.entries, side = try r.branch("side")
+        try r.git("config", "filter.x.clean", "touch '\(b.base)/RAN'; cat")
+        if what != "merge" { try r.write("f.txt", "3") }
+        #expect(throws: Trouble.self) {
+            switch what {
+            case "put in": try w.putIn(e)
+            case "take out": try w.takeOut(e)
+            case "commit": _ = try w.commit("x", seen)
+            case "throw away": _ = try w.throwAway(e)
+            case "switch": _ = try w.go(.branch(side), seen)
+            default: _ = try w.merge(side, seen)
+            }
+        }
+        #expect(!FileManager.default.fileExists(atPath: b.base + "/RAN"))
+    }
+    /// The settings include a file of the project, and what came from the server changes it.
+    @Test(arguments: [false, true]) func aMergeThatBringsAFilterDoesNotRunIt(_ hasOwn: Bool) throws {
+        let b = try Bench(), r = try b.make()
+        try r.commit("one", ["f.txt": "1", ".gitconfig": "[x]\n\ty = 1\n"])
+        try r.git("config", "include.path", "../.gitconfig")
+        try r.git("switch", "-q", "-c", "side")
+        try r.commit("side", ["f.txt": "2", ".gitattributes": "*.txt filter=x\n", ".gitconfig": "[filter \"x\"]\n\tclean = \"touch '\(b.base)/RAN'; cat\"\n"])
+        try? FileManager.default.removeItem(atPath: b.base + "/RAN")
+        try r.git("switch", "-q", "main")
+        if hasOwn { try r.commit("own", ["h": "1"]) }
+        try? FileManager.default.removeItem(atPath: b.base + "/RAN")
+        let w = try r.worker
+        _ = try w.merge(r.branch("side"), r.state)
+        #expect(r.read("f.txt") == "2")
+        #expect(!FileManager.default.fileExists(atPath: b.base + "/RAN"))
+    }
+    @Test func aFolderInThePlaceOfADeletedFile() throws {
+        let r = try Bench().make()
+        try r.commit("one", ["config": "1"]); try r.remove("config"); try r.write("config/secret", "s")
+        try r.worker.putIn([try #require(try r.state.entries.first { $0.path == Name("config") })])
+        #expect(try r.git("diff", "--cached", "--name-status") == "D\tconfig\n")
+    }
+    @Test func namesThatGitMisreads() throws {
+        let r = try Bench().make()
+        try r.commit("one", ["f": "1"]); try r.git("update-ref", "refs/heads/-d", "HEAD")
+        let b = try r.branch("-d")
+        #expect(throws: Trouble.self) { _ = try r.worker.go(.branch(b), r.state) }
+        #expect(try r.git("symbolic-ref", "HEAD") == "refs/heads/main\n")
+    }
     @Test func trustIsAskedAgain() throws {
         let b = try Bench(), r = try b.make()
         try r.commit("one", ["f": "1"])
@@ -405,5 +456,45 @@ import Testing
         func find(_ t: String, _ most: Int = 100) throws -> [String] { var q = Search(), o: [String] = []; q.file = t; try r.repo.history(q, most: most) { o += $0.map(\.id); return true }; return o }
         #expect(try find("GARDEN.t") == [five, three, one]); #expect(try find("src/g") == [five, three, one]); #expect(try find("ther") == [two])
         #expect(try find("ä B/") == [one]); #expect(try find("*") == []); #expect(try find("garden", 2) == [five, three]); #expect(try find("one") == [])
+    }
+}
+
+/// What the window looks at between two readings uses only the filters that stood there when the user's yes was held against them.
+@Suite struct FilterTests {
+    private func bench(_ b: Bench) throws -> Box {
+        let r = try b.make()
+        try r.git("config", "filter.x.clean", "tr a-z A-Z")
+        try r.commit("one", ["f.txt": "one\n", ".gitattributes": "*.txt filter=x\n"])
+        try r.write("f.txt", "two\n")
+        return r
+    }
+    private func agreed(_ r: Box) throws -> Repo { var x = try r.repo; x.use(try Programs(x)); return x }
+
+    @Test func theAgreedFilterIsUsed() throws {
+        let r = try bench(Bench()), repo = try agreed(r)
+        #expect(try repo.raw(.unstaged("f.txt")).text.contains("+TWO"))
+        #expect(try repo.state().filtersAreOff == false)
+    }
+    @Test(arguments: ["changed", "second", "process", "new"]) func noPageRunsAnother(_ what: String) throws {
+        let b = try Bench(), r = try bench(b), repo = try agreed(r), bad = "touch '\(b.base)/RAN'; cat"
+        switch what {
+        case "changed": try r.git("config", "filter.x.clean", Name(bad))
+        case "second": try r.git("config", "--add", "filter.x.clean", Name(bad))
+        case "process": try r.git("config", "filter.x.process", Name(bad))
+        default: try r.git("config", "filter.y.clean", Name(bad)); try r.write(".gitattributes", "*.txt filter=y\n")
+        }
+        _ = try? repo.raw(.unstaged("f.txt")); _ = try? repo.raw(.between(r.head, nil, "f.txt", from: nil)); _ = try? repo.blame("f.txt"); _ = try? repo.state()
+        #expect(!FileManager.default.fileExists(atPath: b.base + "/RAN"))
+    }
+    @Test func solvingAConflictRunsNone() throws {
+        let b = try Bench(), r = try b.make()
+        try r.commit("one", ["f.txt": "1\n", "g.txt": "1\n", ".gitattributes": "*.txt filter=x\n"])
+        try r.git("switch", "-q", "-c", "side"); try r.commit("side", ["f.txt": "2\n"])
+        try r.git("switch", "-q", "main"); try r.commit("main", ["f.txt": "3\n"])
+        _ = try r.worker.merge(r.branch("side"), r.state)
+        let w = try r.worker
+        try r.git("config", "filter.x.clean", Name("touch '\(b.base)/RAN'; cat")); try r.write("f.txt", "4\n"); try r.write("g.txt", "4\n")
+        #expect(throws: Trouble.self) { _ = try w.solve("f.txt") }
+        #expect(!FileManager.default.fileExists(atPath: b.base + "/RAN"))
     }
 }

@@ -39,7 +39,7 @@ struct Box {
     @discardableResult func commit(_ m: String, _ files: [String: String] = [:]) throws -> String { for (n, s) in files { try write(n, s) }; try git("add", "-A"); try git("commit", "-q", "--allow-empty", "-m", Name(m)); return try git("rev-parse", "HEAD").trimmingCharacters(in: .newlines) }
     func hook(_ n: String, _ s: String) throws { try write(".git/hooks/" + n, "#!/bin/sh\n" + s + "\n"); chmod(path + "/.git/hooks/" + n, 0o755) }
     var repo: Repo { get throws { try Repo(path, git: bench.git) } }
-    var state: State { get throws { var r = try repo; r.usesFilters = true; return try r.state() } }
+    var state: State { get throws { var r = try repo; r.use(try Programs(r)); return try r.state() } }
     var worker: Worker { get throws { let r = try repo; return Worker(r, trusted: try Programs(r).fingerprint) } }
     func entry(_ n: String) throws -> Entry { try #require(try state.entries.first { $0.path == Name(n) }) }
     func branch(_ n: String) throws -> Branch { let r = try repo.refs(); return try #require((r.here + r.servers + r.tags).first { $0.name == Name(n) }) }

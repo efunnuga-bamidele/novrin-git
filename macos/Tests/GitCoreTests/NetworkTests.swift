@@ -15,6 +15,11 @@ import Testing
     private func origin(_ r: Box) throws -> Remote { try #require(try r.repo.refs().remotes.first) }
     private func send(_ r: Box, _ n: String = "main", force: Bool = false, remember: Bool = true) throws -> Outcome { try r.worker.send(r.repo.sending(r.branch(n), to: origin(r)), force: force, remember: remember) }
 
+    @Test func getsOnlyFromTheAddressThatWasShown() throws {
+        let b = try Bench(), (ada, _, _) = try Self.server(b), shown = try origin(ada)
+        try ada.git("remote", "set-url", "origin", Name(b.base + "/elsewhere"))
+        trouble(.changed) { _ = try ada.worker.get(shown) }
+    }
     @Test func thereAndBack() throws {
         let b = try Bench(), (ada, ben, server) = try Self.server(b)
         try ada.commit("two", ["f": "2\n"]); try ada.commit("three", ["f": "3\n"])

@@ -9,6 +9,8 @@ public struct Programs: Sendable, Equatable {
     public let fingerprint: String
     /// A server that is a folder on this Mac brings some of them.
     public private(set) var hasServer = false
+    /// All settings of filters, also those of the user.
+    let filters: Set<[UInt8]>
 
     private static let single: Set<String> = ["core.hookspath", "core.sshcommand", "core.gitproxy", "core.askpass", "core.editor", "core.pager", "core.alternaterefscommand", "sequence.editor", "gpg.ssh.defaultkeycommand", "diff.external", "include.path", "fetch.bundleuri", "lfs.standalonetransferagent"]
     /// Settings of the connection that lead nowhere else and write nothing.
@@ -132,6 +134,7 @@ public struct Programs: Sendable, Equatable {
             if items.count > had { hasServer = true }
         }
         self.items = items
+        filters = Set(Programs.pairs(p).filter { $0.key.hasPrefix("filter.") }.map(\.raw))
         fingerprint = items.isEmpty ? "none" : print.finalize().map { String(format: "%02x", $0) }.joined()
     }
 }

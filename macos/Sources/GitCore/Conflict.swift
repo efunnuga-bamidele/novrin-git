@@ -142,7 +142,7 @@ extension Repo {
 
 extension Worker {
     private func inConflict(_ p: Name) throws -> Entry {
-        guard let e = try repo.state(stop: stop).clashes.first(where: { $0.path == p }) else { throw Trouble("“\(p.text)” is no longer in conflict.", .changed) }
+        guard let e = try state().clashes.first(where: { $0.path == p }) else { throw Trouble("“\(p.text)” is no longer in conflict.", .changed) }
         return e
     }
     /// Writes the result into the file. It is not solved yet by that.

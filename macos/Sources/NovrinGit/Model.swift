@@ -152,8 +152,8 @@ typealias State = GitCore.State
             do {
                 let s = try await apart { () -> State in
                     var r = try Repo(p, git: git)
-                    let f = try Programs(r).fingerprint
-                    r.usesFilters = f == "none" || f == t
+                    let p = try Programs(r)
+                    r.use(p.fingerprint == "none" || p.fingerprint == t ? p : nil)
                     return try r.state()
                 }
                 if memory.known.contains(where: { $0.path == p }) { cards[p] = Card(seen: s) }
@@ -214,7 +214,7 @@ typealias State = GitCore.State
                 new = try await apart {
                     var r = try Repo(p, git: git)
                     let programs = try Programs(r), ok = programs.fingerprint == "none" || programs.fingerprint == t
-                    r.usesFilters = ok
+                    r.use(ok ? programs : nil)
                     let s = try r.state(), f = try r.refs(), w = WayBack(r).points()
                     return Seen(repo: r, state: s, refs: f, points: w.all, unread: w.unread, programs: programs, isTrusted: ok)
                 }

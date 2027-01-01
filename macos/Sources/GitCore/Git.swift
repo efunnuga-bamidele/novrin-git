@@ -64,8 +64,12 @@ public struct Repo: Sendable, Equatable {
     public let gitDir: String, commonDir: String
     public let isShallow: Bool, isSparse: Bool, isPartial: Bool
     public let emptyTree: String
-    /// Whether filters are used when looking. Only for a repository the user trusts.
-    public var usesFilters = false
+    /// The settings of the filters that may be used when looking, each as it stands in the settings. Only for a repository the user trusts.
+    /// Whatever stands there later and is not among them stays off, so an old page cannot start a new program.
+    var filters: Set<[UInt8]>?
+    public var usesFilters: Bool { filters != nil }
+    /// `p` are the programs that the user has just been found to trust. nil: none.
+    public mutating func use(_ p: Programs?) { filters = p?.filters }
     var isWriting = false
     public var isBare: Bool { root == nil }
     /// Where git is started.
@@ -78,7 +82,7 @@ public struct Repo: Sendable, Equatable {
         guard var here = Repo.real(folder) else { throw Trouble("The folder is not there.", .notRepository) }
         if here.hasSuffix("/.git") { here = (here as NSString).deletingLastPathComponent }
         self.git = git
-        func ask(_ a: Name...) throws -> Ran { try Repo.look(git, here, top: nil, args: ["rev-parse"] + a, stop: stop, limit: 30, filters: false) }
+        func ask(_ a: Name...) throws -> Ran { try Repo.look(git, here, top: nil, args: ["rev-parse"] + a, stop: stop, limit: 30, filters: nil) }
         let bare = try ask("--is-bare-repository")
         guard bare.isGood else {
             if bare.isLate { throw Trouble("The folder does not answer. Is its disk or server still there?", .late) }
@@ -102,7 +106,7 @@ public struct Repo: Sendable, Equatable {
         }
         isShallow = try ask("--is-shallow-repository").out.line == "true"
         emptyTree = try ask("--show-object-format").out.line == "sha256" ? "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321" : "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
-        let s = try Repo.look(git, here, top: nil, args: ["config", "--list", "-z"], stop: stop, limit: 30, filters: false).out.split(separator: 0).map { String(decoding: $0, as: UTF8.self) }
+        let s = try Repo.look(git, here, top: nil, args: ["config", "--list", "-z"], stop: stop, limit: 30, filters: nil).out.split(separator: 0).map { String(decoding: $0, as: UTF8.self) }
         isSparse = s.last { $0.hasPrefix("core.sparsecheckout\n") }.map { $0.hasSuffix("\ntrue") } ?? false
         isPartial = s.contains { $0.hasPrefix("extensions.partialclone\n") || ($0.hasPrefix("remote.") && $0.hasSuffix(".promisor\ntrue")) }
     }
@@ -128,9 +132,9 @@ public struct Repo: Sendable, Equatable {
     ]
     /// Runs git so that nothing of the repository is started, nothing is written and no network is used.
     func look(_ args: [Name], input: Data? = nil, stop: Stop? = nil, limit: Double? = 60, most: Int = Limits.output, literal: Bool = true, onOut: ((UnsafeRawBufferPointer) throws -> Void)? = nil) throws -> Ran {
-        try Repo.look(git, folder, top: folder, args: args, input: input, stop: stop, limit: limit, most: most, literal: literal, filters: usesFilters, writes: isWriting, onOut: onOut)
+        try Repo.look(git, folder, top: folder, args: args, input: input, stop: stop, limit: limit, most: most, literal: literal, filters: filters, writes: isWriting, onOut: onOut)
     }
-    private static func look(_ git: Git, _ folder: String, top: String?, args: [Name], input: Data? = nil, stop: Stop?, limit: Double?, most: Int = Limits.output, literal: Bool = true, filters: Bool, writes: Bool = false, onOut: ((UnsafeRawBufferPointer) throws -> Void)? = nil) throws -> Ran {
+    private static func look(_ git: Git, _ folder: String, top: String?, args: [Name], input: Data? = nil, stop: Stop?, limit: Double?, most: Int = Limits.output, literal: Bool = true, filters: Set<[UInt8]>?, writes: Bool = false, onOut: ((UnsafeRawBufferPointer) throws -> Void)? = nil) throws -> Ran {
         var e = git.env
         if !writes { e["GIT_OPTIONAL_LOCKS"] = "0" }
         e["GIT_NO_LAZY_FETCH"] = "1"
@@ -142,12 +146,12 @@ public struct Repo: Sendable, Equatable {
         if args.first != "rev-parse", args.first != "config" {
             var first = e
             Git.settings(calm, &first)
-            let r = try Runner.run(.init(program: git.path, args: ["config", "--list", "-z", "--name-only"], env: first, folder: folder, stop: stop, limit: 30, most: 16 << 20))
+            let r = try Runner.run(.init(program: git.path, args: ["config", "--list", "-z"], env: first, folder: folder, stop: stop, limit: 30, most: 16 << 20))
             guard r.isGood else { throw problem(r, "The settings of this repository cannot be read.") }
-            for key in Set(r.out.split(separator: 0)) {
-                guard let k = utf8(key) else { throw Trouble("The settings of this repository hold a name that is no text. The app does not open it.", .notRepository) }
+            for pair in Set(r.out.split(separator: 0)) {
+                guard let k = utf8(pair.prefix { $0 != 10 }) else { throw Trouble("The settings of this repository hold a name that is no text. The app does not open it.", .notRepository) }
                 let end = k.lastIndex(of: ".").map { k.index(after: $0) } ?? k.startIndex
-                if k.hasPrefix("filter."), !filters { s.append((k, k[end...] == "required" ? "false" : "")) }
+                if k.hasPrefix("filter."), filters?.contains(Array(pair)) != true { s.append((k, k[end...] == "required" ? "false" : "")) }
                 if k.hasPrefix("hook.") { s.append((k[..<end] + "enabled", "false")) }
                 if k.hasPrefix("credential."), k.hasSuffix(".helper") { s.append((k, "")) }
             }
