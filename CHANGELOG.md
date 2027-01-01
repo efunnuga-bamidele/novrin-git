@@ -3,9 +3,10 @@
 ## 0.1.1
 
 - **Security:** a filter program that was changed or added in a folder you already trust could run once before Novrin Git asked you again, for example while it looked at the changes or after a merge. Now only the exact filters you agreed to are used. You are asked first about any other.
+- **Security:** a repository could give a filter, hook or other program a name with a hidden accent, so that Novrin Git did not see it and never asked. Names are now compared byte by byte, as Git does.
 - Fetching stops when the address of the server was changed since the page showed it.
 - When a folder stands where a deleted file was, committing the deletion no longer takes in what is in the folder.
-- A branch whose name begins with a hyphen is no longer misread when you switch to it.
+- A branch whose name begins with a hyphen is no longer misread when you switch to it or rename it.
 
 ## 0.1.0
 

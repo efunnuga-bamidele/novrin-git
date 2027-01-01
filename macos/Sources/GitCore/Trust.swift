@@ -16,10 +16,10 @@ public struct Programs: Sendable, Equatable {
     /// Settings of the connection that lead nowhere else and write nothing.
     private static let harmless: Set<String> = ["postbuffer", "lowspeedlimit", "lowspeedtime", "version", "maxrequests", "minsessions", "useragent"]
     private static func names(_ key: String, _ value: String) -> Bool {
-        let k = key.lowercased(), end = k.split(separator: ".").last ?? ""
+        let k = key.lowercased(), part = Key(key), end = part.last
         if single.contains(k) { return true }
         if k == "core.fsmonitor" { return !["true", "false", "yes", "no", "on", "off", "1", "0", ""].contains(value.lowercased()) }
-        switch k.split(separator: ".").first {
+        switch part.section {
         case "gpg": return end == "program"
         case "credential": return end == "helper"
         case "filter", "hook", "includeif": return true
@@ -27,9 +27,9 @@ public struct Programs: Sendable, Equatable {
         case "merge": return end == "driver"
         case "remote": return ["uploadpack", "receivepack", "vcs", "proxy", "proxyauthmethod"].contains(end)
         // They can send the sign-in elsewhere, or have a server write into any file of the user
-        case "http": return !harmless.contains(String(end))
-        case "lfs": return k.hasPrefix("lfs.customtransfer.") || k.hasPrefix("lfs.extension.") || end == "standalonetransferagent"
-        case "submodule": return end == "update" && value.hasPrefix("!")
+        case "http": return !harmless.contains(end)
+        case "lfs": return k.begins("lfs.customtransfer.") || k.begins("lfs.extension.") || end == "standalonetransferagent"
+        case "submodule": return end == "update" && value.begins("!")
         case "trailer": return end == "command" || end == "cmd"
         case "protocol": return end == "allow"
         default: return false
@@ -39,64 +39,65 @@ public struct Programs: Sendable, Equatable {
     private static func pairs(_ p: [Name]) -> [(scope: Name, key: String, value: String, raw: [UInt8])] {
         stride(from: 0, to: p.count - 1, by: 2).compactMap { i in
             if p[i] == "command" { return nil }
-            let s = String(decoding: p[i + 1].bytes, as: UTF8.self), cut = s.firstIndex(of: "\n")
-            return (p[i], String(s[..<(cut ?? s.endIndex)]), cut.map { String(s[s.index(after: $0)...]) } ?? "", Array(p[i + 1].bytes))
+            let b = p[i + 1].bytes, cut = b.firstIndex(of: 10) ?? b.count
+            return (p[i], String(decoding: b[..<cut], as: UTF8.self), String(decoding: b[cut...].dropFirst(), as: UTF8.self), b)
         }
     }
     private static func hooks(_ repo: Repo, _ p: [Name]) -> String {
         guard let h = pairs(p).last(where: { $0.key.lowercased() == "core.hookspath" })?.value else { return repo.commonDir + "/hooks" }
-        return h.hasPrefix("~/") ? (repo.git.env["HOME"] ?? "") + h.dropFirst() : h.hasPrefix("/") ? h : repo.folder + "/" + h
+        return h.begins("~/") ? (repo.git.env["HOME"] ?? "") + h.without(1) : h.begins("/") ? h : repo.folder + "/" + h
     }
     /// Every place on the way to the hooks, links and what they lead to, also where nothing is yet; and the names of hooks in the settings.
     static func ways(_ repo: Repo) throws -> (places: [String], names: [String]) {
         let p = try repo.ask(["config", "--list", "-z", "--show-scope"], or: "The settings of this repository cannot be read.").pieces, folder = hooks(repo, p)
         let inside = ((try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []).map { folder + "/" + $0 }
-        return (Array(Set(([folder] + inside).flatMap(trail))), Array(Set(pairs(p).map(\.key).filter { $0.lowercased().hasPrefix("hook.") && $0.split(separator: ".").count > 2 }.map { String($0.dropFirst(5)[..<$0.dropFirst(5).lastIndex(of: ".")!]) })))
+        return (Array(Set(([folder] + inside).flatMap(trail))), Set(pairs(p).map { Key($0.key) }.compactMap { k in k.section == "hook" ? k.middle.map { Name($0) } : nil }).compactMap(\.exact))
     }
     private static func trail(_ p: String) -> [String] {
-        var at = "", rest = p.split(separator: "/").map(String.init), out: [String] = []
+        var at = "", rest = p.cut(at: 47), out: [String] = []
         while !rest.isEmpty {
             let c = rest.removeFirst()
             if c == "." { continue }
-            if c == ".." { at = at.isEmpty ? "" : String(at[..<at.lastIndex(of: "/")!]); continue }
+            if c == ".." { at = String(decoding: at.utf8[..<(at.utf8.lastIndex(of: 47) ?? at.utf8.startIndex)], as: UTF8.self); continue }
             if out.count < 40, let to = try? FileManager.default.destinationOfSymbolicLink(atPath: at + "/" + c) {
                 out.append(at + "/" + c)
-                if to.hasPrefix("/") { at = "" }
-                rest = to.split(separator: "/").map(String.init) + rest
+                if to.begins("/") { at = "" }
+                rest = to.cut(at: 47) + rest
             } else { at += "/" + c }
         }
         return out + [at]
     }
     /// Repositories on this Mac that a remote leads to, also by way of a rule that rewrites addresses.
     private static func serverFolders(_ repo: Repo, _ p: [Name]) -> [String] {
-        var urls: [String] = [], rules: [(String, String)] = [], names: Set<String> = [], plain: [String: Bool] = [:]
+        var urls: [String] = [], rules: [(String, String)] = [], names: Set<Name> = [], plain: [Name: Bool] = [:]
         for (_, key, value, _) in pairs(p) {
-            let k = key.lowercased()
-            if k.hasPrefix("remote."), k.split(separator: ".").count > 2 {
-                let n = String(key.dropFirst(7)[..<key.dropFirst(7).lastIndex(of: ".")!])
+            let k = Key(key)
+            guard let m = k.middle else { continue }
+            if k.section == "remote" {
+                let n = Name(m)
                 names.insert(n)
-                if k.hasSuffix(".url") { plain[n] = !value.isEmpty && plain[n] != false }
+                if k.last == "url" { plain[n] = !value.isEmpty && plain[n] != false }
+                if k.last == "url" || k.last == "pushurl" { urls.append(value) }
             }
-            if k.hasPrefix("remote."), k.hasSuffix(".url") || k.hasSuffix(".pushurl") { urls.append(value) }
-            for end in [".insteadof", ".pushinsteadof"] where k.hasPrefix("url.") && k.hasSuffix(end) { rules.append((value, String(key.dropFirst(4).dropLast(end.count)))) }
+            if k.section == "url", k.last == "insteadof" || k.last == "pushinsteadof" { rules.append((value, m)) }
         }
         // Without an address git takes one from an old kind of file, or the name itself
         for n in names where plain[n] != true {
-            urls.append(n)
-            for a in [[], ["--push"]] as [[Name]] { if let r = try? repo.look(["remote", "get-url", "--all"] + a + ["--", Name(n)]), r.isGood { urls += r.out.text.split(separator: "\n").map(String.init) } }
+            urls.append(n.exact ?? "")
+            for a in [[], ["--push"]] as [[Name]] { if let r = try? repo.look(["remote", "get-url", "--all"] + a + ["--", n]), r.isGood { urls += r.out.text.cut(at: 10) } }
         }
-        urls += urls.flatMap { u in rules.filter { u.hasPrefix($0.0) }.map { $0.1 + u.dropFirst($0.0.count) } }
+        urls += urls.flatMap { u in rules.filter { u.begins($0.0) }.map { $0.1 + u.without($0.0.utf8.count) } }
         var out: [String] = []
         for u in urls {
             var at: [String]
-            if u.lowercased().hasPrefix("file://") {
-                let s = String(u.dropFirst(7).drop { $0 != "/" })
+            if u.lowercased().begins("file://") {
+                let s = String(decoding: u.utf8.dropFirst(7).drop { $0 != 47 }, as: UTF8.self)
                 at = [s, s.removingPercentEncoding ?? s]
             } else {
                 // A colon before the first slash is an address for ssh
-                if u.isEmpty || u.contains("://") || u.prefix(while: { $0 != "/" }).contains(":") { continue }
-                at = [u.hasPrefix("/") ? u : repo.folder + "/" + u]
-                if u.hasPrefix("~/") { at.append((repo.git.env["HOME"] ?? "") + u.dropFirst()) } else if u.hasPrefix("~") { at.append((u as NSString).expandingTildeInPath) }
+                if u.isEmpty || u.holds("://") || u.utf8.prefix(while: { $0 != 47 }).contains(58) { continue }
+                at = [u.begins("/") ? u : repo.folder + "/" + u]
+                if u.begins("~/") { at.append((repo.git.env["HOME"] ?? "") + u.without(1)) } else if u.begins("~") { at.append((u as NSString).expandingTildeInPath) }
             }
             for a in at { for end in ["/.git", "", ".git", ".git/.git"] { if let r = Repo.real(a + end), !out.contains(r) { out.append(r) } } }
         }
@@ -134,7 +135,7 @@ public struct Programs: Sendable, Equatable {
             if items.count > had { hasServer = true }
         }
         self.items = items
-        filters = Set(Programs.pairs(p).filter { $0.key.hasPrefix("filter.") }.map(\.raw))
+        filters = Set(Programs.pairs(p).filter { Key($0.key).section == "filter" }.map(\.raw))
         fingerprint = items.isEmpty ? "none" : print.finalize().map { String(format: "%02x", $0) }.joined()
     }
 }

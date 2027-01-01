@@ -40,11 +40,11 @@ extension Repo {
 extension Worker {
     /// Gets what is new. Only the copies of the server's branches change.
     public func get(_ r: Remote) throws -> Outcome {
-        guard !r.name.hasPrefix("-") else { throw Trouble("This place has a name that Git misreads.") }
+        guard !r.name.begins("-") else { throw Trouble("This place has a name that Git misreads.") }
         guard try repo.remote(r.name) == r else { throw Trouble("The address of “\(r.name)” was changed meanwhile. Look at it again.", .changed) }
-        for f in try repo.settings("remote.\(r.name).fetch") where !f.hasPrefix("^") {
-            guard let to = f.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false).dropFirst().first else { continue }
-            guard to.hasPrefix("refs/remotes/") else { throw Trouble("The settings of “\(r.name)” would write straight into your own branches or tags (\(to)). This version does not do that.") }
+        for f in try repo.settings("remote.\(r.name).fetch") where !f.begins("^") {
+            guard let to = f.utf8.firstIndex(of: 58).map({ String(decoding: f.utf8[$0...].dropFirst(), as: UTF8.self) }) else { continue }
+            guard to.begins("refs/remotes/") else { throw Trouble("The settings of “\(r.name)” would write straight into your own branches or tags (\(to)). This version does not do that.") }
         }
         let before = try repo.copies(r.name)
         let ran: Ran
@@ -81,7 +81,7 @@ extension Worker {
     }
     /// Sends exactly one commit to exactly one place.
     public func send(_ s: Sending, force: Bool = false, remember: Bool) throws -> Outcome {
-        guard !s.remote.name.hasPrefix("-") else { throw Trouble("This place has a name that Git misreads.") }
+        guard !s.remote.name.begins("-") else { throw Trouble("This place has a name that Git misreads.") }
         guard try repo.commit("refs/heads/" + s.branch) == s.commit else { throw Trouble("“\(s.branch.text)” has moved meanwhile. Look at the list again.", .changed) }
         guard try repo.remote(s.remote.name) == s.remote else { throw Trouble("The address of “\(s.remote.name)” was changed meanwhile. Look at it again.", .changed) }
         guard try repo.settings("remote.\(s.remote.name).mirror").last != "true" else { throw Trouble("“\(s.remote.name)” is set up as a mirror: sending would replace everything there. This version does not do that.") }
@@ -111,12 +111,12 @@ extension Worker {
             throw Worker.server(r, "Sending did not work.")
         }
         if p != nil { try back.finish(&p!, .done) }
-        if remember, s.isFirst { try act(["branch", "--set-upstream-to=" + Name("\(s.remote.name)/") + s.there, s.branch], or: "It is sent, but the place could not be noted for this branch.") }
+        if remember, s.isFirst { try act(["branch", "--set-upstream-to=" + Name("\(s.remote.name)/") + s.there, "--", s.branch], or: "It is sent, but the place could not be noted for this branch.") }
         return .done(force ? "“\(s.there.text)” on “\(s.remote.name)” is replaced. “Way Back” has the old commits." : "Sent to “\(s.remote.name)”.")
     }
     public func sendTag(_ t: Branch, to r: Remote) throws -> Outcome {
         guard try repo.remote(r.name) == r else { throw Trouble("The address of “\(r.name)” was changed meanwhile. Look at it again.", .changed) }
-        guard !r.name.hasPrefix("-"), try repo.settings("remote.\(r.name).mirror").last != "true" else { throw Trouble("This version does not send tags to this place.") }
+        guard !r.name.begins("-"), try repo.settings("remote.\(r.name).mirror").last != "true" else { throw Trouble("This version does not send tags to this place.") }
         let x = try act(["push", "--porcelain", "--no-follow-tags", "--no-recurse-submodules", "--", Name(r.name), Name("\(t.object):") + t.ref], good: Set(0...127), network: true)
         guard x.isGood else { throw (x.out.text + x.error).contains("already exists") ? Trouble("The server already has another tag with this name. Nothing was sent.") : Worker.server(x, "Sending did not work.") }
         return .done("The tag “\(t.name.text)” is sent to “\(r.name)”.")
@@ -147,8 +147,8 @@ public enum Network {
     /// An address git may be given: no options, no helper programs.
     static func address(_ s: String) throws -> String {
         let a = s.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !a.isEmpty, !a.hasPrefix("-"), !a.contains("::"), !a.unicodeScalars.contains(where: Plain.isHidden) else { throw Trouble("This is not an address the app can use.") }
-        if a.contains("://") { guard ["https", "http", "ssh", "git", "file"].contains(a.components(separatedBy: "://")[0].lowercased()) else { throw Trouble("The app can use https, http, ssh and git addresses, and folders on this Mac.") } }
+        guard !a.isEmpty, !a.begins("-"), !a.holds("::"), !a.unicodeScalars.contains(where: Plain.isHidden) else { throw Trouble("This is not an address the app can use.") }
+        if a.holds("://") { guard ["https", "http", "ssh", "git", "file"].contains(a.components(separatedBy: "://")[0].lowercased()) else { throw Trouble("The app can use https, http, ssh and git addresses, and folders on this Mac.") } }
         if let u = URLComponents(string: a), u.password != nil { throw Trouble("There is a password in this address. It would be stored readable in the settings of the repository. Take it out; Git asks its own sign-in for it.") }
         if let u = URLComponents(string: a), ["https", "http"].contains(u.scheme?.lowercased()), let n = u.user, n.count >= 32 || ["ghp_", "gho_", "github_pat_", "glpat-", "hf_"].contains(where: n.hasPrefix) { throw Trouble("The name in this address looks like a key. It would be stored readable in the settings of the repository. Take it out; Git asks its own sign-in for it.") }
         return a

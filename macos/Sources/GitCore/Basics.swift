@@ -85,6 +85,28 @@ public struct Name: Hashable, Sendable, Codable, Comparable, ExpressibleByString
 /// Text, if these bytes are valid UTF-8. (The library's own way needs macOS 15.)
 func utf8(_ b: some Collection<UInt8>) -> String? { let s = String(decoding: b, as: UTF8.self); return s.utf8.elementsEqual(b) ? s : nil }
 
+/// Byte by byte, as git compares. To Swift a dot, a slash or a dash and an accent behind it are one character, and `hasPrefix` or `split` no longer find it:
+/// whoever names a program that way would hide it. Everything about settings, programs and the way to them goes through these.
+extension StringProtocol {
+    func begins(_ s: String) -> Bool { utf8.starts(with: s.utf8) }
+    func ends(_ s: String) -> Bool { utf8.reversed().starts(with: s.utf8.reversed()) }
+    func holds(_ s: String) -> Bool { let a = Array(utf8), b = Array(s.utf8); return a.count >= b.count && (0...(a.count - b.count)).contains { a[$0..<($0 + b.count)].elementsEqual(b) } }
+    /// Without so many bytes at the front.
+    func without(_ n: Int) -> String { String(decoding: utf8.dropFirst(n), as: UTF8.self) }
+    func cut(at b: UInt8) -> [String] { utf8.split(separator: b).map { String(decoding: $0, as: UTF8.self) } }
+}
+/// The name of a setting: `section.anything at all.last`.
+struct Key {
+    let section: String, middle: String?, last: String
+    init(_ k: String) {
+        let b = Array(k.utf8), from = b.firstIndex(of: 46) ?? b.count, to = b.lastIndex(of: 46) ?? 0
+        func text(_ x: ArraySlice<UInt8>) -> String { String(decoding: x, as: UTF8.self) }
+        section = text(b[..<from]).lowercased()
+        middle = from < to ? text(b[(from + 1)..<to]) : nil
+        last = from < b.count ? text(b[(to + 1)...]).lowercased() : ""
+    }
+}
+
 extension Data {
     var text: String { String(decoding: self, as: UTF8.self) }
     /// The output of a command that prints one thing: without the last line end.

@@ -42,13 +42,6 @@ public struct Worker: Sendable {
     func trusted() throws { guard try Programs(repo).fingerprint == fingerprint else { throw Trouble("The programs that this repository brings have changed since you said yes.", .untrusted) } }
     /// The state as a terminal shows it. Git runs the filters for it, so they are compared first.
     func state() throws -> State { try trusted(); return try repo.state(stop: stop) }
-    /// The state when something was done. It may have brought other programs: then git looks without them.
-    private func after() throws -> State {
-        if (try? trusted()) != nil { return try repo.state() }
-        var r = repo
-        r.use(nil)
-        return try r.state()
-    }
     /// Runs git as a terminal would: with the hooks, filters and settings of the repository.
     @discardableResult func act(_ args: [Name], input: Data? = nil, good: Set<Int32> = [0], network: Bool = false, or text: String = "This did not work.") throws -> Ran {
         try trusted()
@@ -250,9 +243,9 @@ public struct Worker: Sendable {
         var w = self
         guard let root = repo.root, !p.isEmpty else { return w }
         let ways = try Programs.ways(repo), top = Worker.low(Name(root)) + "/"
-        let at = ways.places.map { Worker.low(Name($0)) + "/" }.filter { $0.hasPrefix(top) }.map { String($0.dropFirst(top.count)) }
+        let at = ways.places.map { Worker.low(Name($0)) + "/" }.filter { $0.begins(top) }.map { $0.without(top.utf8.count) }
         // A hook, something in the folder of the hooks, or a link on the way there
-        if !at.isEmpty { w.isWithoutHooks = p.contains { let f = Worker.low($0) + "/"; return at.contains { f.hasPrefix($0) || $0.hasPrefix(f) } } }
+        if !at.isEmpty { w.isWithoutHooks = p.contains { let f = Worker.low($0) + "/"; return at.contains { f.begins($0) || $0.begins(f) } } }
         w.hookNames = ways.names
         return w
     }
@@ -300,10 +293,10 @@ public struct Worker: Sendable {
         let r: Ran
         do { r = try w.act(args, good: Set(0...127), or: "“\(title)” did not work.") } catch {
             // Stopped or ended by force: whatever is there now, the point stays and says so
-            if let now = try? after(), now.entries == s.entries, now.head == s.head, now.branch == s.branch, now.operation == nil { try? back.forget(p) } else if let t = error as? Trouble { throw Trouble(t.text + " The folder may be half changed; “Way Back” sets it right.", t.kind, details: t.details) }
+            if let now = try? repo.state(), now.entries == s.entries, now.head == s.head, now.branch == s.branch, now.operation == nil { try? back.forget(p) } else if let t = error as? Trouble { throw Trouble(t.text + " The folder may be half changed; “Way Back” sets it right.", t.kind, details: t.details) }
             throw error
         }
-        let now = try after(), h = now.head
+        let now = try repo.state(), h = now.head
         if r.status == 0, now.operation == nil || now.operation?.kind == .bisect {
             if h == s.head { try back.forget(p); return .done("There was nothing to do.") }
             // Unsaved work was only kept for the case that it is broken off
@@ -388,7 +381,7 @@ public struct Worker: Sendable {
         try save(&p, copies: s)
         var late: Trouble?
         do { try w.act(args, or: "Switching did not work.") } catch {
-            guard let t = error as? Trouble, let now = try? after() else { throw error }
+            guard let t = error as? Trouble, let now = try? repo.state() else { throw error }
             if now.head == s.head, now.branch == s.branch, now.entries == s.entries { try? back.forget(p); throw t.kind == .other ? Trouble(t.text + " Everything is as before.", details: t.details) : t }
             // A hook can fail after git has switched
             guard t.kind != .stopped, now.head == target, now.branch == branch, now.operation?.kind == s.operation?.kind else { throw Trouble(t.text + " The folder may be half changed; “Way Back” sets it right.", t.kind, details: t.details) }
@@ -424,7 +417,7 @@ public struct Worker: Sendable {
         if isSame ? try repo.refs(stop: stop).here.contains(where: { $0.name == Name(n) }) : false { throw Trouble("There is already a branch with this name.") }
         if !isSame, let no = try repo.isNameFree(n, tag: false) { throw Trouble(no) }
         guard try need(b.ref) == b.commit else { throw Trouble("“\(b.name.text)” has moved meanwhile.", .changed) }
-        try act(["branch", isSame ? "-M" : "-m", b.name, Name(n)], or: "The branch could not be renamed.")
+        try act(["branch", isSame ? "-M" : "-m", "--", b.name, Name(n)], or: "The branch could not be renamed.")
         return .done("“\(b.name.text)” is called “\(n)” now.")
     }
     public func delete(_ b: Branch) throws -> Outcome {
@@ -459,7 +452,8 @@ public struct Worker: Sendable {
     }
     public func bringBack(_ a: Aside, _ seen: State) throws -> Outcome {
         let s = try check(seen, clean: true)
-        let args: [Name] = ["stash", "apply", "--index", Name(a.id)]
+        // Quiet, or git starts a “status” of its own at the end, with the filters that have just come
+        let args: [Name] = ["stash", "apply", "-q", "--index", Name(a.id)]
         // Its third parent holds the new files. Git stops halfway when one of them is already there
         let new = try repo.commit(Name(a.id + "^3"))
         if let new, let w = Optional(try inTheWay(touched(nil, new))), !w.isEmpty { throw Trouble("New files with these names are already there: \(w.prefix(5).map { "“\($0.text)”" }.joined(separator: ", ")). Move them away first.", .inTheWay) }
@@ -472,9 +466,9 @@ public struct Worker: Sendable {
         try Data("\(a.id) \(s.head ?? "")\n".utf8).write(to: URL(fileURLWithPath: repo.gitDir + Aside.note), options: .atomic)
         func over() { unlink(repo.gitDir + Aside.note) }
         var r = try act(args, good: Set(0...127), or: "It could not be brought back.")
-        var now = try after()
+        var now = try repo.state()
         var isWhole = true
-        if r.status != 0, now.isClean { isWhole = try tree(a.id + "^2") == tree(a.id + "^1"); r = try act(["stash", "apply", Name(a.id)], good: Set(0...127), or: "It could not be brought back."); now = try after() }
+        if r.status != 0, now.isClean { isWhole = try tree(a.id + "^2") == tree(a.id + "^1"); r = try act(["stash", "apply", "-q", Name(a.id)], good: Set(0...127), or: "It could not be brought back."); now = try repo.state() }
         if !now.clashes.isEmpty { try back.finish(&p, .open); return .conflicts("\(now.clashes.count == 1 ? "One file needs" : "\(now.clashes.count) files need") your decision. What was put aside also stays there.") }
         over()
         guard r.status == 0 else { if now.isClean { try? back.forget(p) }; throw Worker.explain(r, "It could not be brought back. It is still put aside.") }
@@ -513,12 +507,12 @@ public struct Worker: Sendable {
         // The commits still to come can bring other hooks too
         let w = o.kind == .rebase && o.before != nil ? try hooksAside(touched(s.head, o.before!, replays: [Name(o.before!), "--not", "HEAD"])) : self
         let r = try w.act([Name(o.kind.git), "--continue"], good: Set(0...127), or: "It could not go on.")
-        let now = try after()
+        let now = try repo.state()
         if now.operation == nil { try settle(o, now.head); return .done("“\(o.kind.word)” is finished.\(w.hooksText)") }
         if !now.clashes.isEmpty { return .conflicts("The next commit has a conflict too.") }
         if now.isClean, r.status != 0 {
             try w.act([Name(o.kind.git), "--skip"], good: Set(0...127))
-            let end = try after()
+            let end = try repo.state()
             if end.operation == nil { try settle(o, end.head); return .done("“\(o.kind.word)” is finished. A commit that had nothing left in it was passed over.\(w.hooksText)") }
             return .conflicts("The next commit has a conflict too.")
         }
@@ -549,7 +543,7 @@ public struct Worker: Sendable {
         unlink(repo.gitDir + Aside.note)
         try back.finish(&p, .done)
         if p.kept.isEmpty { try? back.forget(p) }
-        let now = try after()
+        let now = try repo.state()
         if let old { if now.head == old.before, now.isClean, now.operation == nil { try? back.forget(old) } else { var q = old; try back.finish(&q, .done, after: now.head) } }
         guard now.operation == nil, now.head == o.before || o.before == nil, now.isClean else { throw Trouble("It is broken off, but not everything is as it was before. Look at the changes; “Way Back” has what was there.") }
         return .done("Broken off. Everything is as it was before.")
@@ -638,7 +632,7 @@ public struct Worker: Sendable {
         }
         var s = now
         if s.lock != nil { throw Trouble("Another Git program is working in this repository, or was broken off in the middle.", .locked) }
-        if let o = s.operation, ![.bisect, .mail, .putBack].contains(o.kind) { try act([Name(o.kind.git), "--abort"], or: "It could not be broken off."); s = try after() }
+        if let o = s.operation, ![.bisect, .mail, .putBack].contains(o.kind) { try act([Name(o.kind.git), "--abort"], or: "It could not be broken off."); s = try repo.state() }
         guard let before = q.before else { throw Trouble("Nothing was there before.") }
         guard s.head == before || s.head == q.target else { throw Trouble("There are newer commits, or the folder is on another branch now. Make a branch at the old state instead.") }
         if let b = q.branch, try repo.commit("refs/heads/" + b) != before, !(s.branch == b && s.head == q.target) { throw Trouble("“\(b.text)” has newer commits by now. Nothing was done. Make a branch at the old state instead.") }

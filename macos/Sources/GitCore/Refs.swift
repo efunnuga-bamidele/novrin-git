@@ -74,7 +74,7 @@ extension Repo {
     }
     public func isNameFree(_ n: String, tag: Bool) throws -> String? {
         guard !n.isEmpty else { return "Type a name." }
-        guard !n.hasPrefix("-"), n != "HEAD", try look(["check-ref-format", Name((tag ? "refs/tags/" : "refs/heads/") + n)]).isGood else { return "Git does not take this name. Use letters, digits, “-”, “_” and “/”, and no spaces." }
+        guard !n.begins("-"), n != "HEAD", try look(["check-ref-format", Name((tag ? "refs/tags/" : "refs/heads/") + n)]).isGood else { return "Git does not take this name. Use letters, digits, “-”, “_” and “/”, and no spaces." }
         if try look(["show-ref", "--verify", "--quiet", Name((tag ? "refs/tags/" : "refs/heads/") + n)]).status == 0 { return "There is already \(tag ? "a tag" : "a branch") with this name." }
         return nil
     }

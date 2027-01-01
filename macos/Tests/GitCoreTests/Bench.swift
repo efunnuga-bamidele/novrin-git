@@ -17,7 +17,7 @@ final class Bench: @unchecked Sendable {
     deinit { if base.contains("/novrin-git-test-") { try? FileManager.default.removeItem(atPath: base) } }
     @discardableResult func run(_ args: [Name], in f: String, input: Data? = nil, good: Bool = true) throws -> String {
         let at = try #require(Repo.real(f))
-        try #require(at == base || at.hasPrefix(base + "/"), "only inside the test folder")
+        try #require(at == base || at.utf8.starts(with: (base + "/").utf8), "only inside the test folder")
         var e = git.env
         e["GIT_CEILING_DIRECTORIES"] = base
         let r = try Runner.run(.init(program: git.path, args: args, env: e, folder: at, input: input, limit: 60))

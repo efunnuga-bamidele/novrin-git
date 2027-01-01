@@ -498,3 +498,97 @@ import Testing
         #expect(!FileManager.default.fileExists(atPath: b.base + "/RAN"))
     }
 }
+
+/// Git compares bytes. To Swift a dot and an accent behind it are one character, and no dot any more.
+@Suite struct HiddenNameTests {
+    static let odd = "\u{301}x"
+    private func ran(_ b: Bench) -> Bool { FileManager.default.fileExists(atPath: b.base + "/RAN") }
+
+    @Test func aFilterIsSeen() throws {
+        let b = try Bench(), r = try b.make()
+        try r.commit("one", ["f.txt": "1\n", ".gitattributes": "*.txt filter=\(Self.odd)\n"])
+        try r.git("config", Name("filter.\(Self.odd).clean"), Name("touch '\(b.base)/RAN'; cat")); try r.write("f.txt", "2\n")
+        #expect(try Programs(r.repo).fingerprint != "none")
+        _ = try? r.repo.state(); _ = try? r.repo.raw(.unstaged("f.txt"))
+        #expect(!ran(b))
+    }
+    @Test(arguments: ["hook.\(odd).command", "merge.\(odd).driver", "diff.\(odd).textconv", "remote.\(odd).vcs", "remote.\(odd).uploadpack", "credential.https://\(odd).helper", "lfs.customtransfer.\(odd).path", "includeIf.\(odd).path", "submodule.\(odd).update"]) func aProgramIsSeen(_ key: String) throws {
+        let r = try Bench().make()
+        try r.git("config", Name(key), key.hasSuffix("update") ? "!\u{301}ls" : "ls")
+        #expect(try Programs(r.repo).fingerprint != "none")
+    }
+    /// Two names that look and compare the same in Swift are two hooks for git.
+    @Test func bothHooksAreKnown() throws {
+        let r = try Bench().make()
+// Written by hand: on a Mac git itself joins such letters on its command line
+        try r.write(".git/config", (r.read(".git/config") ?? "") + ["\u{E9}", "e\u{301}", Self.odd].map { "[hook \"\($0)\"]\n\tcommand = a\n" }.joined())
+        #expect(try Programs.ways(r.repo).names.count == 3)
+    }
+    /// The folder of the hooks lies in the project, behind such a name, and another branch brings another hook.
+    @Test func aHookOfAnotherBranchStaysOut() throws {
+        let b = try Bench(), r = try b.make(), hook = "\(Self.odd)/post-checkout"
+        try r.write(hook, "#!/bin/sh\ntrue\n"); chmod(r.path + "/" + hook, 0o755); try r.commit("one", ["f": "1"])
+        try r.git("switch", "-q", "-c", "side"); try r.commit("side", [hook: "#!/bin/sh\ntouch '\(b.base)/RAN'\n"]); try r.git("switch", "-q", "main")
+        try r.git("config", "core.hooksPath", Name(Self.odd))
+        _ = try r.worker.go(.branch(r.branch("side")), r.state)
+        #expect(!ran(b))
+    }
+    @Test func aHookInAFolderOfAServerIsSeen() throws {
+        let b = try Bench(), r = try b.make(), s = try b.make(Self.odd)
+        try s.hook("pre-receive", "true"); try r.git("config", "remote.origin.url", Name("file://" + s.path))
+        #expect(try Programs(r.repo).hasServer)
+        try r.git("config", Name("url.\(b.base)/.insteadOf"), "srv:/"); try r.git("config", "remote.origin.url", Name("srv:/" + Self.odd))
+        #expect(try Programs(r.repo).hasServer)
+    }
+}
+@Suite struct AgreedFilterTests {
+    private func ran(_ b: Bench) -> Bool { FileManager.default.fileExists(atPath: b.base + "/RAN") }
+    /// The settings include a file of the project. `git stash apply` and a rebase can change it while they work.
+    @Test(arguments: ["aside", "rebase"]) func whatAnActionBringsDoesNotRun(_ what: String) throws {
+        let b = try Bench(), r = try b.make()
+        try r.commit("one", ["f.txt": "1\n", "h": "1", ".gitconfig": "[x]\n\ty = 1\n", ".gitattributes": "# none\n"])
+        try r.git("config", "include.path", "../.gitconfig")
+        let new = ["f.txt": "2\n", ".gitattributes": "*.txt filter=x\n", ".gitconfig": "[filter \"x\"]\n\tclean = \"touch '\(b.base)/RAN'; cat\"\n"]
+        if what == "aside" {
+            for (n, s) in new { try r.write(n, s) }
+            try r.git("stash", "push", "-q")
+            try? FileManager.default.removeItem(atPath: b.base + "/RAN")
+            let a = try #require(try r.repo.asides().first)
+            _ = try r.worker.bringBack(a, r.state)
+        } else {
+            try r.git("switch", "-q", "-c", "side"); try r.commit("s1", new); try r.commit("s2", ["f.txt": "3\n"]); try r.commit("s3", ["f.txt": "4\n"])
+            try r.git("switch", "-q", "main", good: true); try r.commit("m", ["h": "2"]); try r.git("switch", "-q", "-c", "mine"); try r.commit("mine", ["k": "1"])
+            try? FileManager.default.removeItem(atPath: b.base + "/RAN")
+            _ = try r.worker.rebase(onto: r.branch("side"), r.state)
+        }
+        #expect(!ran(b))
+    }
+    /// The user's own filter, as Git LFS has one. What changed is another program of the repository.
+    @Test func breakingOffKeepsTheUsersOwnFilter() throws {
+        let b = try Bench("[user]\n\tname = Test\n\temail = test@example.invalid\n[init]\n\tdefaultBranch = main\n[filter \"own\"]\n\tclean = tr a-z A-Z\n\tsmudge = tr A-Z a-z\n\trequired = true\n"), r = try b.make()
+        try r.commit("one", ["f.txt": "one\n", "c": "1\n", ".gitconfig": "[x]\n\ty = 1\n", ".gitattributes": "*.txt filter=own\n"])
+        try r.git("config", "include.path", "../.gitconfig")
+        try r.git("switch", "-q", "-c", "side"); try r.commit("side", ["c": "2\n", ".gitconfig": "[diff \"z\"]\n\ttextconv = cat\n"])
+        try r.git("switch", "-q", "main"); try r.commit("main", ["c": "3\n"])
+        // So that git has to read the file again
+        try r.write("f.txt", "one\n")
+        _ = try r.worker.merge(r.branch("side"), r.state)
+        let out = try r.worker.breakOff(r.state)
+        #expect(out.text == "Broken off. Everything is as it was before.")
+    }
+    /// Half of a filter is worse than none: “required” makes every look fail.
+    @Test func aChangedFilterIsOffAsAWhole() throws {
+        let r = try Bench().make()
+        try r.git("config", "filter.x.clean", "cat"); try r.git("config", "filter.x.required", "true")
+        try r.commit("one", ["f.txt": "1\n", ".gitattributes": "*.txt filter=x\n"]); try r.write("f.txt", "2\n")
+        var repo = try r.repo; repo.use(try Programs(repo))
+        try r.git("config", "filter.x.clean", "false")
+        #expect(try repo.raw(.unstaged("f.txt")).text.contains("+2"))
+    }
+    @Test func aBranchThatLooksLikeAnOption() throws {
+        let r = try Bench().make()
+        try r.commit("one", ["f": "1"]); try r.git("update-ref", "refs/heads/-f", "HEAD")
+        _ = try r.worker.rename(r.branch("-f"), "new")
+        #expect(try r.git("for-each-ref", "--format=%(refname)", "refs/heads") == "refs/heads/main\nrefs/heads/new\n")
+    }
+}

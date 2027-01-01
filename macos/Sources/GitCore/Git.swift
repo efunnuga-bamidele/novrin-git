@@ -148,12 +148,19 @@ public struct Repo: Sendable, Equatable {
             Git.settings(calm, &first)
             let r = try Runner.run(.init(program: git.path, args: ["config", "--list", "-z"], env: first, folder: folder, stop: stop, limit: 30, most: 16 << 20))
             guard r.isGood else { throw problem(r, "The settings of this repository cannot be read.") }
-            for pair in Set(r.out.split(separator: 0)) {
-                guard let k = utf8(pair.prefix { $0 != 10 }) else { throw Trouble("The settings of this repository hold a name that is no text. The app does not open it.", .notRepository) }
-                let end = k.lastIndex(of: ".").map { k.index(after: $0) } ?? k.startIndex
-                if k.hasPrefix("filter."), filters?.contains(Array(pair)) != true { s.append((k, k[end...] == "required" ? "false" : "")) }
-                if k.hasPrefix("hook.") { s.append((k[..<end] + "enabled", "false")) }
-                if k.hasPrefix("credential."), k.hasSuffix(".helper") { s.append((k, "")) }
+            let all = try Set(r.out.split(separator: 0)).map { p in
+                guard let k = utf8(p.prefix { $0 != 10 }) else { throw Trouble("The settings of this repository hold a name that is no text. The app does not open it.", .notRepository) }
+                return (k, Key(k), Array(p))
+            }
+            // A filter of which anything is new is off as a whole: with only “required” left of it, git would refuse every file
+            let off = Set(all.filter { $0.1.section == "filter" && filters?.contains($0.2) != true }.map { Name($0.1.middle ?? "") })
+            for (k, part, _) in all {
+                switch part.section {
+                case "filter": if off.contains(Name(part.middle ?? "")) { s.append((k, part.last == "required" ? "false" : "")) }
+                case "hook": if let m = part.middle { s.append(("hook.\(m).enabled", "false")) }
+                case "credential": if part.last == "helper" { s.append((k, "")) }
+                default: break
+                }
             }
         }
         Git.settings(s, &e)
