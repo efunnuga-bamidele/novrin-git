@@ -181,8 +181,8 @@ import Testing
         #expect(try sh("sleep 20", limit: 0.2).isLate)
         #expect(try sh("yes", most: 1 << 20).isCut)
         let s = Stop()
-        DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) { s.now() }
-        let r = try sh("trap '' TERM; while true; do sleep 0.1; done", stop: s)
+        // Only when the trap is set: on a busy Mac the shell can start late
+        let r = try Runner.run(.init(program: "/bin/sh", args: ["-c", "trap '' TERM; echo ready; while true; do sleep 0.1; done"], env: e, folder: "/", stop: s, limit: 30)) { _ in s.now() }
         #expect(r.wasStopped && r.wasKilled)
         #expect(try sh("tty; ps -o tty= -p $$").out.text.contains("not a tty"))
         trouble { _ = try Runner.run(.init(program: "/bin/sh", args: ["a\0b"], env: e, folder: "/", limit: 5)) }
