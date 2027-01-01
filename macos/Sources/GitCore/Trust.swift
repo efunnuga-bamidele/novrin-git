@@ -43,15 +43,44 @@ public struct Programs: Sendable, Equatable {
             return (p[i], String(decoding: b[..<cut], as: UTF8.self), String(decoding: b[cut...].dropFirst(), as: UTF8.self), b)
         }
     }
-    private static func hooks(_ repo: Repo, _ p: [Name]) -> String {
-        guard let h = pairs(p).last(where: { $0.key.lowercased() == "core.hookspath" })?.value else { return repo.commonDir + "/hooks" }
-        return h.begins("~/") ? (repo.git.env["HOME"] ?? "") + h.without(1) : h.begins("/") ? h : repo.folder + "/" + h
+    /// Where git itself finds the hooks. It knows several ways to write a path, so it is asked and not imitated.
+    private static func hooks(_ repo: Repo, _ p: [Name]) throws -> String {
+        guard pairs(p).contains(where: { $0.key.lowercased() == "core.hookspath" }) else { return repo.commonDir + "/hooks" }
+        let r = try repo.git.plain(["rev-parse", "--path-format=absolute", "--git-path", "hooks"], in: repo.folder)
+        guard r.isGood, let s = Name(r.out.dropLast()).exact, !s.isEmpty else { throw Trouble("Git cannot say where the hooks of this repository are.", details: r.error) }
+        return s
+    }
+    /// A path of the settings as git reads it, also when nothing is there yet.
+    private static func path(_ repo: Repo, _ value: String, in folder: String) throws -> String {
+        let v = value.begins(":(optional)") ? value.without(11) : value
+        guard v.begins("~") || v.begins("%(") else { return v.begins("/") ? v : folder + "/" + v }
+        let r = try repo.git.plain(["config", "--type=path", "-z", "--default", Name(v), "--get", "novrin.\(UUID().uuidString).path"], in: repo.folder)
+        guard r.isGood, let s = Name(r.out.dropLast()).exact else { throw Trouble("A path in the settings of this repository cannot be read: \(Plain.text(v))", details: r.error) }
+        return s.begins("/") ? s : folder + "/" + s
+    }
+    /// Every file that settings come from, and every one they would come from if it were there; with the links on the way.
+    static func sources(_ repo: Repo) throws -> [String] {
+        let p = try repo.ask(["config", "--list", "-z", "--show-origin"], or: "The settings of this repository cannot be read.").pieces
+        var out: Set<Name> = []
+        for i in stride(from: 0, to: p.count - 1, by: 2) {
+            guard let from = p[i].exact else { throw Trouble("The settings of this repository come from a file whose name is no text.") }
+            guard from.begins("file:") else { continue }
+            let f = from.without(5), file = f.begins("/") ? f : repo.folder + "/" + f
+            out.insert(Name(file))
+            let b = p[i + 1].bytes, cut = b.firstIndex(of: 10) ?? b.count, k = Key(String(decoding: b[..<cut], as: UTF8.self))
+            guard k.section == "include" || k.section == "includeif", k.last == "path" else { continue }
+            guard let v = Name(b[cut...].dropFirst()).exact else { throw Trouble("The settings of this repository include a file whose name is no text.") }
+            out.insert(Name(try path(repo, v, in: (file as NSString).deletingLastPathComponent)))
+        }
+        return out.compactMap(\.exact).flatMap(trail)
     }
     /// Every place on the way to the hooks, links and what they lead to, also where nothing is yet; and the names of hooks in the settings.
     static func ways(_ repo: Repo) throws -> (places: [String], names: [String]) {
-        let p = try repo.ask(["config", "--list", "-z", "--show-scope"], or: "The settings of this repository cannot be read.").pieces, folder = hooks(repo, p)
-        let inside = ((try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []).map { folder + "/" + $0 }
-        return (Array(Set(([folder] + inside).flatMap(trail))), Set(pairs(p).map { Key($0.key) }.compactMap { k in k.section == "hook" ? k.middle.map { Name($0) } : nil }).compactMap(\.exact))
+        let p = try repo.ask(["config", "--list", "-z", "--show-scope"], or: "The settings of this repository cannot be read.").pieces, folder = try hooks(repo, p)
+        // Git's answer has no links any more, and leaves out a place where nothing is yet
+        let named = try pairs(p).filter { $0.key.lowercased() == "core.hookspath" }.map { try path(repo, $0.value, in: repo.folder) }
+        let inside = ([folder] + named).flatMap { f in ((try? FileManager.default.contentsOfDirectory(atPath: f)) ?? []).map { f + "/" + $0 } }
+        return (Array(Set(([folder] + named + inside).flatMap(trail))), Set(pairs(p).map { Key($0.key) }.compactMap { k in k.section == "hook" ? k.middle.map { Name($0) } : nil }).compactMap(\.exact))
     }
     private static func trail(_ p: String) -> [String] {
         var at = "", rest = p.cut(at: 47), out: [String] = []
@@ -124,7 +153,7 @@ public struct Programs: Sendable, Equatable {
             }
         }
         settings(p, "S")
-        hooks(Programs.hooks(repo, p), "H")
+        hooks(try Programs.hooks(repo, p), "H")
         // Sending into a folder on this Mac runs the hooks of that folder, as the user
         for at in Programs.serverFolders(repo, p) {
             let here = Disk.facts(Name(at)).map(Disk.isFolder) == true ? at : (at as NSString).deletingLastPathComponent, dir = Name("--git-dir=" + at)

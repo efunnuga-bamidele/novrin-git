@@ -33,22 +33,6 @@ import Testing
         }
         #expect(!FileManager.default.fileExists(atPath: b.base + "/RAN"))
     }
-    /// The settings include a file of the project, and what came from the server changes it.
-    @Test(arguments: [false, true]) func aMergeThatBringsAFilterDoesNotRunIt(_ hasOwn: Bool) throws {
-        let b = try Bench(), r = try b.make()
-        try r.commit("one", ["f.txt": "1", ".gitconfig": "[x]\n\ty = 1\n"])
-        try r.git("config", "include.path", "../.gitconfig")
-        try r.git("switch", "-q", "-c", "side")
-        try r.commit("side", ["f.txt": "2", ".gitattributes": "*.txt filter=x\n", ".gitconfig": "[filter \"x\"]\n\tclean = \"touch '\(b.base)/RAN'; cat\"\n"])
-        try? FileManager.default.removeItem(atPath: b.base + "/RAN")
-        try r.git("switch", "-q", "main")
-        if hasOwn { try r.commit("own", ["h": "1"]) }
-        try? FileManager.default.removeItem(atPath: b.base + "/RAN")
-        let w = try r.worker
-        _ = try w.merge(r.branch("side"), r.state)
-        #expect(r.read("f.txt") == "2")
-        #expect(!FileManager.default.fileExists(atPath: b.base + "/RAN"))
-    }
     @Test func aFolderInThePlaceOfADeletedFile() throws {
         let r = try Bench().make()
         try r.commit("one", ["config": "1"]); try r.remove("config"); try r.write("config/secret", "s")
@@ -533,6 +517,25 @@ import Testing
         _ = try r.worker.go(.branch(r.branch("side")), r.state)
         #expect(!ran(b))
     }
+    /// Git knows more ways to write a path than “~/”.
+    @Test(arguments: ["~\(NSUserName())", "~", ":(optional)"]) func theFolderOfTheHooksAsGitReadsIt(_ how: String) throws {
+        let b = try Bench(), r = try b.make(), home = NSHomeDirectoryForUser(NSUserName())!
+        // Up from the home folder to the test
+        let way = how == "~" ? "~/.." + r.path.dropFirst(b.base.count) : how.hasPrefix("~") ? how + "/" + home.split(separator: "/").map { _ in ".." }.joined(separator: "/") + r.path : how + r.path
+        try r.write("hk/post-checkout", "#!/bin/sh\ntrue\n"); chmod(r.path + "/hk/post-checkout", 0o755); try r.commit("one", ["f": "1"])
+        try r.git("switch", "-q", "-c", "side"); try r.commit("side", ["hk/post-checkout": "#!/bin/sh\ntouch '\(b.base)/RAN'\n"]); try r.git("switch", "-q", "main")
+        try r.git("config", "core.hooksPath", Name(way + "/hk"))
+        #expect(try Programs(r.repo).items.contains { $0.what == "Hook post-checkout" })
+        _ = try r.worker.go(.branch(r.branch("side")), r.state)
+        #expect(!ran(b))
+    }
+    /// “Not set up” has to mean the same bytes: otherwise the file goes in untranslated.
+    @Test func aFilterWithAnotherSpellingIsNotSetUp() throws {
+        let r = try Bench().make()
+        try r.write(".git/config", (r.read(".git/config") ?? "") + "[filter \"\u{E9}\"]\n\tclean = cat\n")
+        try r.commit("one", [".gitattributes": "*.txt filter=e\u{301}\n"]); try r.write("f.txt", "1\n")
+        trouble { try r.worker.putIn([try r.entry("f.txt")]) }
+    }
     @Test func aHookInAFolderOfAServerIsSeen() throws {
         let b = try Bench(), r = try b.make(), s = try b.make(Self.odd)
         try s.hook("pre-receive", "true"); try r.git("config", "remote.origin.url", Name("file://" + s.path))
@@ -543,25 +546,71 @@ import Testing
 }
 @Suite struct AgreedFilterTests {
     private func ran(_ b: Bench) -> Bool { FileManager.default.fileExists(atPath: b.base + "/RAN") }
-    /// The settings include a file of the project. `git stash apply` and a rebase can change it while they work.
-    @Test(arguments: ["aside", "rebase"]) func whatAnActionBringsDoesNotRun(_ what: String) throws {
-        let b = try Bench(), r = try b.make()
-        try r.commit("one", ["f.txt": "1\n", "h": "1", ".gitconfig": "[x]\n\ty = 1\n", ".gitattributes": "# none\n"])
-        try r.git("config", "include.path", "../.gitconfig")
-        let new = ["f.txt": "2\n", ".gitattributes": "*.txt filter=x\n", ".gitconfig": "[filter \"x\"]\n\tclean = \"touch '\(b.base)/RAN'; cat\"\n"]
-        if what == "aside" {
-            for (n, s) in new { try r.write(n, s) }
-            try r.git("stash", "push", "-q")
-            try? FileManager.default.removeItem(atPath: b.base + "/RAN")
-            let a = try #require(try r.repo.asides().first)
-            _ = try r.worker.bringBack(a, r.state)
-        } else {
-            try r.git("switch", "-q", "-c", "side"); try r.commit("s1", new); try r.commit("s2", ["f.txt": "3\n"]); try r.commit("s3", ["f.txt": "4\n"])
-            try r.git("switch", "-q", "main", good: true); try r.commit("m", ["h": "2"]); try r.git("switch", "-q", "-c", "mine"); try r.commit("mine", ["k": "1"])
-            try? FileManager.default.removeItem(atPath: b.base + "/RAN")
-            _ = try r.worker.rebase(onto: r.branch("side"), r.state)
+    /// The settings include a file of the project, and an action brings another version of it. Some actions start further gits on the way, and those read it at once.
+    @Test(arguments: ["merge", "forward", "resolve", "options", "renamed", "rebase", "rebase apply", "aside", "aside new", "put aside", "take over", "undo"], [false, true]) func whatAnActionBringsDoesNotRun(_ what: String, _ isMissing: Bool) throws {
+        let b = try Bench(), r = try b.make(), old = "[x]\n\ty = 1\n", bad = "touch '\(b.base)/RAN'; cat", evil = "[filter \"x\"]\n\tclean = \"\(bad)\"\n\tsmudge = \"\(bad)\"\n"
+        func calm() { try? FileManager.default.removeItem(atPath: b.base + "/RAN") }
+        let text = (0..<20).map { "line \($0)\n" }.joined(), mine = text.replacingOccurrences(of: "line 2\n", with: "mine\n"), theirs = text.replacingOccurrences(of: "line 17\n", with: "theirs\n")
+        // A way with a detour, to a file that may not be there yet
+        try r.write("conf/keep", "1"); try r.commit("one", ["f.txt": text, "h": "1", ".gitattributes": "# none\n"].merging(isMissing ? [:] : ["conf/own": old]) { $1 })
+        try r.git("config", "include.path", "../h/../conf/./own")
+        try r.git("config", "include.path", "../conf/own")
+        let new = ["f.txt": theirs, ".gitattributes": "*.txt filter=x\n", "conf/own": evil]
+        func side(_ isForward: Bool = false) throws -> Branch {
+            try r.git("switch", "-q", "-c", "side"); try r.commit("s1", new); try r.git("switch", "-q", "main")
+            if !isForward { try r.commit("mine", ["f.txt": mine]) }
+            calm()
+            return try r.branch("side")
         }
+        func go() throws {
+            switch what {
+            case "merge": let x = try side(); _ = try r.worker.merge(x, r.state)
+            case "forward": let x = try side(true); _ = try r.worker.merge(x, r.state)
+            case "resolve": let x = try side(); try r.git("config", "pull.twohead", "resolve"); _ = try r.worker.merge(x, r.state)
+            case "options": let x = try side(); try r.git("config", "branch.main.mergeOptions", "-s resolve"); _ = try r.worker.merge(x, r.state)
+            case "renamed":
+                // Renamed here, changed there: git writes the change under the new name
+                try r.git("rm", "-q", "--ignore-unmatch", "conf/own"); try r.commit("was", ["conf/was": old])
+                try r.git("switch", "-q", "-c", "side"); try r.commit("s1", ["conf/was": evil]); try r.git("switch", "-q", "main")
+                try r.git("mv", "conf/was", "conf/own"); try r.git("commit", "-qm", "moved"); calm()
+                let x = try r.branch("side"); _ = try r.worker.merge(x, r.state)
+            case "rebase": let x = try side(); _ = try r.worker.rebase(onto: x, r.state)
+            case "rebase apply": let x = try side(); try r.git("config", "rebase.backend", "apply"); _ = try r.worker.rebase(onto: x, r.state)
+            case "take over": let x = try side(); _ = try r.worker.takeOver(r.repo.detail(x.commit).commit, r.state)
+            case "undo": try r.commit("bad", new); try r.commit("good", ["conf/own": old, ".gitattributes": "# none\n", "f.txt": text]); calm(); _ = try r.worker.undo(r.repo.detail(r.head).commit, r.state)
+            case "put aside": try r.commit("bad", new); try r.write("conf/own", old); try r.write("f.txt", mine); try r.write("n.txt", "n"); calm(); _ = try r.worker.putAside("x", r.state)
+            default:
+                for (n, t) in new { try r.write(n, t) }
+                if what == "aside new" { try r.write("new.txt", "n\n") }
+                try r.git("stash", "push", "-q", "-u"); calm()
+                let a = try #require(try r.repo.asides().first)
+                _ = try r.worker.bringBack(a, r.state)
+            }
+        }
+        #expect(throws: Trouble.self) { try go() }
         #expect(!ran(b))
+        // Refused before anything was begun
+        #expect(try r.state.operation == nil)
+        #expect(try what == "put aside" || r.state.isClean)
+        #expect(try r.points.isEmpty)
+    }
+    /// Putting aside and bringing back start gits that run hooks too.
+    @Test(arguments: [false, true]) func aHookThatAnAsideBringsDoesNotRun(_ isBack: Bool) throws {
+        let b = try Bench(), r = try b.make(), good = "#!/bin/sh\ntrue\n", bad = "#!/bin/sh\ntouch '\(b.base)/RAN'\n"
+        func hook(_ t: String) throws { try r.write("hk/post-index-change", t); chmod(r.path + "/hk/post-index-change", 0o755) }
+        try hook(isBack ? good : bad); try r.commit("one", ["f.txt": "1\n"]); try r.git("config", "core.hooksPath", "hk")
+        try hook(isBack ? bad : good); try r.write("f.txt", "2\n")
+        if isBack { try r.git("stash", "push", "-q") }
+        try? FileManager.default.removeItem(atPath: b.base + "/RAN")
+        if isBack { _ = try r.worker.bringBack(#require(r.repo.asides().first), r.state) } else { _ = try r.worker.putAside("x", r.state) }
+        #expect(!ran(b))
+    }
+    /// Nothing of this stands in the way of what has nothing to do with it.
+    @Test func otherActionsGoOn() throws {
+        let b = try Bench(), r = try b.make()
+        try r.commit("one", ["f.txt": "1\n", ".gitconfig": "[x]\n\ty = 1\n"]); try r.git("config", "include.path", "../.gitconfig")
+        try r.git("switch", "-q", "-c", "side"); try r.commit("side", ["f.txt": "2\n"]); try r.git("switch", "-q", "main"); try r.commit("m", ["h": "1"])
+        #expect(try r.worker.merge(r.branch("side"), r.state).text.contains("is merged in"))
     }
     /// The user's own filter, as Git LFS has one. What changed is another program of the repository.
     @Test func breakingOffKeepsTheUsersOwnFilter() throws {
@@ -572,7 +621,8 @@ import Testing
         try r.git("switch", "-q", "main"); try r.commit("main", ["c": "3\n"])
         // So that git has to read the file again
         try r.write("f.txt", "one\n")
-        _ = try r.worker.merge(r.branch("side"), r.state)
+        // In a terminal: this app does not begin a merge that changes settings
+        try r.git("merge", "side", good: false)
         let out = try r.worker.breakOff(r.state)
         #expect(out.text == "Broken off. Everything is as it was before.")
     }

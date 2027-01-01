@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 public struct Branch: Sendable, Equatable, Identifiable {
@@ -27,6 +28,8 @@ public struct Remote: Sendable, Equatable, Identifiable {
     public let name: String
     /// Without names and passwords.
     public let address: String, sendsTo: [String]
+    /// Tells two addresses apart that look the same: with the names and passwords, byte by byte.
+    let mark: String
     public var id: String { name }
 }
 public struct Refs: Sendable, Equatable {
@@ -69,8 +72,10 @@ extension Repo {
         return stride(from: 0, to: p.count - 2, by: 3).enumerated().map { n, i in Aside(id: p[i].text, title: p[i + 2].text, date: Date(timeIntervalSince1970: Double(p[i + 1].text) ?? 0), number: n) }
     }
     func remote(_ n: String, stop: Stop? = nil) throws -> Remote {
-        func url(_ a: Name...) throws -> [String] { let r = try look(["remote", "get-url", "--all"] + a + ["--", Name(n)], stop: stop); return r.isGood ? r.out.text.split(separator: "\n").map { Plain.masked(Plain.text(String($0))) } : [] }
-        return Remote(name: n, address: try url().first ?? "", sendsTo: try url("--push"))
+        var mark = SHA256()
+        func url(_ a: Name...) throws -> [String] { let r = try look(["remote", "get-url", "--all"] + a + ["--", Name(n)], stop: stop); mark.update(data: Data(SHA256.hash(data: r.out))); return r.isGood ? r.out.text.split(separator: "\n").map { Plain.masked(Plain.text(String($0))) } : [] }
+        let gets = try url().first ?? "", sends = try url("--push")
+        return Remote(name: n, address: gets, sendsTo: sends, mark: mark.finalize().map { String(format: "%02x", $0) }.joined())
     }
     public func isNameFree(_ n: String, tag: Bool) throws -> String? {
         guard !n.isEmpty else { return "Type a name." }

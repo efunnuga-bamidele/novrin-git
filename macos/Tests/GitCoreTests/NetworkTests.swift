@@ -20,6 +20,28 @@ import Testing
         try ada.git("remote", "set-url", "origin", Name(b.base + "/elsewhere"))
         trouble(.changed) { _ = try ada.worker.get(shown) }
     }
+    /// For “fetch” the name of a server can also be that of a group of others.
+    @Test func aGroupOfServersIsNotGot() throws {
+        let b = try Bench(), (ada, _, _) = try Self.server(b), other = try b.make("other")
+        try other.commit("evil", ["f": "evil\n"]); try other.git("branch", "work")
+        try ada.git("branch", "work"); let was = try ada.git("rev-parse", "work")
+        try ada.git("config", "remote.e1.url", Name(other.path)); try ada.git("config", "remote.e1.fetch", "+refs/heads/work:refs/heads/work"); try ada.git("config", "remotes.origin", "e1")
+        trouble { _ = try ada.worker.get(origin(ada)) }
+        #expect(try ada.git("rev-parse", "work") == was)
+    }
+    @Test func aChangedNameInTheAddressIsNoticed() throws {
+        let b = try Bench(), (ada, _, _) = try Self.server(b)
+        try ada.git("remote", "set-url", "origin", "https://ann@example.invalid/x"); let shown = try origin(ada)
+        try ada.git("remote", "set-url", "origin", "https://bob@example.invalid/x")
+        trouble(.changed) { _ = try ada.worker.get(shown) }
+        #expect(!shown.address.contains("ann"))
+    }
+    @Test func aBranchLikeAnOptionGetsItsPlace() throws {
+        let b = try Bench(), (ada, _, _) = try Self.server(b)
+        try ada.git("update-ref", "refs/heads/-q", "HEAD")
+        _ = try send(ada, "-q")
+        #expect(try ada.branch("-q").upstream == "origin/-q")
+    }
     @Test func thereAndBack() throws {
         let b = try Bench(), (ada, ben, server) = try Self.server(b)
         try ada.commit("two", ["f": "2\n"]); try ada.commit("three", ["f": "3\n"])

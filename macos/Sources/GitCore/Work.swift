@@ -37,7 +37,7 @@ public struct Worker: Sendable {
     private static let settings: [(String, String)] = [
         ("gc.auto", "0"), ("maintenance.auto", "false"), ("core.fsmonitor", "false"), ("submodule.recurse", "false"), ("fetch.recurseSubmodules", "false"), ("push.recurseSubmodules", "no"), ("push.followTags", "false"),
         ("merge.autoStash", "false"), ("rebase.autoStash", "false"), ("rebase.autoSquash", "false"), ("rebase.updateRefs", "false"), ("rebase.forkPoint", "false"), ("rebase.rebaseMerges", "false"), ("rebase.instructionFormat", ""), ("merge.directoryRenames", "false"), ("user.useConfigOnly", "true"),
-        ("merge.conflictStyle", "diff3"), ("core.quotePath", "false"), ("color.ui", "false"), ("log.showSignature", "false"), ("advice.detachedHead", "false"),
+        ("checkout.workers", "1"), ("merge.conflictStyle", "diff3"), ("core.quotePath", "false"), ("color.ui", "false"), ("log.showSignature", "false"), ("advice.detachedHead", "false"),
     ]
     func trusted() throws { guard try Programs(repo).fingerprint == fingerprint else { throw Trouble("The programs that this repository brings have changed since you said yes.", .untrusted) } }
     /// The state as a terminal shows it. Git runs the filters for it, so they are compared first.
@@ -94,8 +94,8 @@ public struct Worker: Sendable {
     public func putIn(_ e: [Entry]) throws {
         try same(e)
         if let f = e.first(where: { $0.isForeign }) { throw Trouble("“\(f.path.text)” is a Git repository of its own inside this one. This version cannot put it in.") }
-        let filters = try repo.filter(e.map(\.path)), set = filters.isEmpty ? [] : try repo.ask(["config", "--list", "-z", "--name-only"]).pieces.map(\.text)
-        for (p, f) in filters where !set.contains("filter.\(f).clean") && !set.contains("filter.\(f).process") {
+        let filters = try repo.filter(e.map(\.path)), set = filters.isEmpty ? [] : Set(try repo.ask(["config", "--list", "-z", "--name-only"]).pieces)
+        for (p, f) in filters where !set.contains(Name("filter.\(f).clean")) && !set.contains(Name("filter.\(f).process")) {
             throw Trouble(f == "lfs" ? "“\(p.text)” belongs to Git LFS (large files), and that program is not set up on this Mac. Without it the file would go into the repository the wrong way. Install Git LFS first." : "“\(p.text)” needs the program “\(f)”, which is not set up on this Mac.")
         }
         var p = try keepIndex(e, "Put a newer version into the next commit", "git add")
@@ -232,22 +232,36 @@ public struct Worker: Sendable {
     // MARK: Moving the folder to another state
 
     /// The files an action can write: those that differ, and those that each commit it writes anew touches on the way.
-    private func touched(_ from: String?, _ to: String, replays: [Name] = []) throws -> [Name] {
-        var p = try repo.ask(["diff", "--name-only", "-z", "--no-renames", "--diff-filter=d", "--no-ext-diff", "--ignore-submodules=all", Name(from ?? repo.emptyTree), Name(to), "--"], stop: stop).pieces
+    /// `onto` is the state that the difference is brought to, when that is not where it starts.
+    private func touched(_ from: String?, _ to: String, replays: [Name] = [], onto: String? = nil) throws -> [Name] {
+        func differ(_ a: String, _ b: String, _ kind: Name) throws -> [Name] { try repo.ask(["diff", "--name-only", "-z", "--no-renames", "--diff-filter=" + kind, "--no-ext-diff", "--ignore-submodules=all", Name(a), Name(b), "--"], stop: stop).pieces.filter { !$0.bytes.isEmpty } }
+        let start = from ?? repo.emptyTree
+        var p = try differ(start, to, "d")
+        // What was renamed here gets the change under its new name
+        if let onto, onto != start, try !Set(differ(start, onto, "D")).isDisjoint(with: p) { p += try differ(start, onto, "A") }
         if !replays.isEmpty { p += try repo.ask(["log", "--format=", "--name-only", "-z", "--no-renames", "--diff-filter=d", "--no-ext-diff", "--ignore-submodules=all", "--no-show-signature", "--root"] + replays + ["--"], stop: stop).pieces.filter { !$0.bytes.isEmpty } }
         return p
     }
     private static func low(_ n: Name) -> String { String(decoding: n.bytes, as: UTF8.self).precomposedStringWithCanonicalMapping.lowercased() }
+    /// The first of these files that is one of these places, lies in one, or is on the way to one.
+    private func first(_ p: [Name], at places: [String]) -> Name? {
+        guard let root = repo.root else { return nil }
+        let top = Worker.low(Name(root)) + "/", at = Set(places.map { Name(Worker.low(Name($0)) + "/") }).compactMap(\.exact).filter { $0.begins(top) }.map { $0.without(top.utf8.count) }
+        return at.isEmpty ? nil : p.first { let f = Worker.low($0) + "/"; return at.contains { f.begins($0) || $0.begins(f) } }
+    }
     /// The same, but without hooks when one of these files is a hook: nobody has agreed to the new version yet.
     private func hooksAside(_ p: [Name]) throws -> Worker {
         var w = self
-        guard let root = repo.root, !p.isEmpty else { return w }
-        let ways = try Programs.ways(repo), top = Worker.low(Name(root)) + "/"
-        let at = ways.places.map { Worker.low(Name($0)) + "/" }.filter { $0.begins(top) }.map { $0.without(top.utf8.count) }
-        // A hook, something in the folder of the hooks, or a link on the way there
-        if !at.isEmpty { w.isWithoutHooks = p.contains { let f = Worker.low($0) + "/"; return at.contains { f.begins($0) || $0.begins(f) } } }
+        guard !p.isEmpty else { return w }
+        let ways = try Programs.ways(repo)
+        w.isWithoutHooks = first(p, at: ways.places) != nil
         w.hookNames = ways.names
         return w
+    }
+    /// Settings can include a file of the project. Git starts further gits on the way, and those would read a new version of it, with new programs, before anybody is asked.
+    private func settingsStay(_ p: [Name]) throws {
+        guard !p.isEmpty, let f = try first(p, at: Programs.sources(repo)) else { return }
+        throw Trouble("This would change “\(f.text)”, and Git takes settings from there, which can start programs. Nothing was done. Look at the new version first; then do this step in a terminal, and the app asks you again.", .untrusted)
     }
     private var hooksText: String { isWithoutHooks ? " The hooks of this repository did not run, because the other state brings other versions of them." : "" }
     /// Files that Git would write but that are already there and not its own. New ones Git spares by itself; ignored ones it would overwrite without a word.
@@ -285,7 +299,9 @@ public struct Worker: Sendable {
     }
     /// An action that starts on a clean folder and may move the branch. `from` and `to` say which files it can bring.
     func moving(_ title: String, _ args: [Name], _ s: State, from: String?, to: String, replays: [Name] = [], done: String, isForward: Bool = false) throws -> Outcome {
-        let files = try touched(from, to, replays: replays), w = try hooksAside(files)
+        let files = try touched(from, to, replays: replays, onto: replays.isEmpty ? s.head : nil)
+        try settingsStay(files)
+        let w = try hooksAside(files)
         try clear(files)
         var p = back.new(title, Command.words(args))
         (p.branch, p.before, p.target, p.movesBranch) = (s.branch, s.head, to, true)
@@ -369,7 +385,9 @@ public struct Worker: Sendable {
         case .commit(let c): args = ["switch", "--detach", Name(c)]; target = c; text = "The folder shows this old state now. To work from here, make a branch."
         }
         args.insert("--no-overwrite-ignore", at: 1)
-        let files = target == s.head ? [] : try touched(s.head, target), w = try hooksAside(files)
+        let files = target == s.head ? [] : try touched(s.head, target)
+        try settingsStay(files)
+        let w = try hooksAside(files)
         try clear(files)
         // Broken off in the middle, a switch could leave a mixture. Until it has worked, everything unsaved is kept
         var p = back.new("Switched to another state", Command.words(args))
@@ -446,8 +464,9 @@ public struct Worker: Sendable {
         let s = try check(seen)
         guard s.head != nil else { throw Trouble("Make a first commit before you put something aside.") }
         guard !s.entries.isEmpty else { return .done("There is nothing to put aside.") }
-        let before = try repo.asides().first?.id
-        try act(["stash", "push", "--include-untracked", "-m", Name(title.isEmpty ? "Put aside" : title)], or: "It could not be put aside.")
+        let before = try repo.asides().first?.id, files = s.entries.flatMap { [$0.path] + [$0.from].compactMap(\.self) }
+        try settingsStay(files)
+        try hooksAside(files).act(["stash", "push", "--include-untracked", "-m", Name(title.isEmpty ? "Put aside" : title)], or: "It could not be put aside.")
         return try repo.asides().first?.id == before ? .done("There was nothing to put aside.") : .done("Your work is put aside. Bring it back on the Branches page.")
     }
     public func bringBack(_ a: Aside, _ seen: State) throws -> Outcome {
@@ -457,7 +476,11 @@ public struct Worker: Sendable {
         // Its third parent holds the new files. Git stops halfway when one of them is already there
         let new = try repo.commit(Name(a.id + "^3"))
         if let new, let w = Optional(try inTheWay(touched(nil, new))), !w.isEmpty { throw Trouble("New files with these names are already there: \(w.prefix(5).map { "“\($0.text)”" }.joined(separator: ", ")). Move them away first.", .inTheWay) }
-        try clear(touched(a.id + "^1", a.id))
+        let files = try touched(a.id + "^1", a.id, onto: s.head)
+        try clear(files)
+        let all = try files + (new.map { try touched(nil, $0) } ?? [])
+        try settingsStay(all)
+        let w = try hooksAside(all)
         var p = back.new("Brought back “\(a.title)”", Command.words(args))
         (p.branch, p.before, p.target, p.movesBranch) = (s.branch, s.head, new ?? a.id, true)
         try back.keep(p)
@@ -465,10 +488,10 @@ public struct Worker: Sendable {
         try? FileManager.default.createDirectory(atPath: note, withIntermediateDirectories: true)
         try Data("\(a.id) \(s.head ?? "")\n".utf8).write(to: URL(fileURLWithPath: repo.gitDir + Aside.note), options: .atomic)
         func over() { unlink(repo.gitDir + Aside.note) }
-        var r = try act(args, good: Set(0...127), or: "It could not be brought back.")
+        var r = try w.act(args, good: Set(0...127), or: "It could not be brought back.")
         var now = try repo.state()
         var isWhole = true
-        if r.status != 0, now.isClean { isWhole = try tree(a.id + "^2") == tree(a.id + "^1"); r = try act(["stash", "apply", "-q", Name(a.id)], good: Set(0...127), or: "It could not be brought back."); now = try repo.state() }
+        if r.status != 0, now.isClean { isWhole = try tree(a.id + "^2") == tree(a.id + "^1"); r = try w.act(["stash", "apply", "-q", Name(a.id)], good: Set(0...127), or: "It could not be brought back."); now = try repo.state() }
         if !now.clashes.isEmpty { try back.finish(&p, .open); return .conflicts("\(now.clashes.count == 1 ? "One file needs" : "\(now.clashes.count) files need") your decision. What was put aside also stays there.") }
         over()
         guard r.status == 0 else { if now.isClean { try? back.forget(p) }; throw Worker.explain(r, "It could not be brought back. It is still put aside.") }
@@ -505,7 +528,9 @@ public struct Worker: Sendable {
         if o.kind == .putBack { try settle(o, s.head); return .done("Your work is back. It also stays put aside; delete it there when you no longer need it.") }
         guard [.rebase, .pick, .revert].contains(o.kind) else { throw Trouble("Finish this with a commit.") }
         // The commits still to come can bring other hooks too
-        let w = o.kind == .rebase && o.before != nil ? try hooksAside(touched(s.head, o.before!, replays: [Name(o.before!), "--not", "HEAD"])) : self
+        let files = o.kind == .rebase && o.before != nil ? try touched(s.head, o.before!, replays: [Name(o.before!), "--not", "HEAD"]) : []
+        try settingsStay(files)
+        let w = try hooksAside(files)
         let r = try w.act([Name(o.kind.git), "--continue"], good: Set(0...127), or: "It could not go on.")
         let now = try repo.state()
         if now.operation == nil { try settle(o, now.head); return .done("“\(o.kind.word)” is finished.\(w.hooksText)") }

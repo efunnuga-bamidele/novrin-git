@@ -38,10 +38,15 @@ extension Repo {
 }
 
 extension Worker {
+    /// The place is still the one that was shown, and its name means only this one: for “fetch” it can also be the name of a group of others.
+    private func same(_ r: Remote) throws {
+        guard !r.name.begins("-") else { throw Trouble("This place has a name that Git misreads.") }
+        guard try repo.settings("remotes.\(r.name)").isEmpty else { throw Trouble("“\(r.name)” is also the name of a group of servers in the settings. Git would use those instead. This version does not do that.") }
+        guard try repo.remote(r.name) == r else { throw Trouble("The address of “\(r.name)” was changed meanwhile. Look at it again.", .changed) }
+    }
     /// Gets what is new. Only the copies of the server's branches change.
     public func get(_ r: Remote) throws -> Outcome {
-        guard !r.name.begins("-") else { throw Trouble("This place has a name that Git misreads.") }
-        guard try repo.remote(r.name) == r else { throw Trouble("The address of “\(r.name)” was changed meanwhile. Look at it again.", .changed) }
+        try same(r)
         for f in try repo.settings("remote.\(r.name).fetch") where !f.begins("^") {
             guard let to = f.utf8.firstIndex(of: 58).map({ String(decoding: f.utf8[$0...].dropFirst(), as: UTF8.self) }) else { continue }
             guard to.begins("refs/remotes/") else { throw Trouble("The settings of “\(r.name)” would write straight into your own branches or tags (\(to)). This version does not do that.") }
@@ -81,9 +86,8 @@ extension Worker {
     }
     /// Sends exactly one commit to exactly one place.
     public func send(_ s: Sending, force: Bool = false, remember: Bool) throws -> Outcome {
-        guard !s.remote.name.begins("-") else { throw Trouble("This place has a name that Git misreads.") }
         guard try repo.commit("refs/heads/" + s.branch) == s.commit else { throw Trouble("“\(s.branch.text)” has moved meanwhile. Look at the list again.", .changed) }
-        guard try repo.remote(s.remote.name) == s.remote else { throw Trouble("The address of “\(s.remote.name)” was changed meanwhile. Look at it again.", .changed) }
+        try same(s.remote)
         guard try repo.settings("remote.\(s.remote.name).mirror").last != "true" else { throw Trouble("“\(s.remote.name)” is set up as a mirror: sending would replace everything there. This version does not do that.") }
         let copy = Name("refs/remotes/\(s.remote.name)/") + s.there
         guard try repo.commit(copy) == s.old else { throw Trouble("The state of the server that is known here has changed. Look at the list again.", .changed) }
@@ -115,8 +119,8 @@ extension Worker {
         return .done(force ? "“\(s.there.text)” on “\(s.remote.name)” is replaced. “Way Back” has the old commits." : "Sent to “\(s.remote.name)”.")
     }
     public func sendTag(_ t: Branch, to r: Remote) throws -> Outcome {
-        guard try repo.remote(r.name) == r else { throw Trouble("The address of “\(r.name)” was changed meanwhile. Look at it again.", .changed) }
-        guard !r.name.begins("-"), try repo.settings("remote.\(r.name).mirror").last != "true" else { throw Trouble("This version does not send tags to this place.") }
+        try same(r)
+        guard try repo.settings("remote.\(r.name).mirror").last != "true" else { throw Trouble("This version does not send tags to this place.") }
         let x = try act(["push", "--porcelain", "--no-follow-tags", "--no-recurse-submodules", "--", Name(r.name), Name("\(t.object):") + t.ref], good: Set(0...127), network: true)
         guard x.isGood else { throw (x.out.text + x.error).contains("already exists") ? Trouble("The server already has another tag with this name. Nothing was sent.") : Worker.server(x, "Sending did not work.") }
         return .done("The tag “\(t.name.text)” is sent to “\(r.name)”.")
